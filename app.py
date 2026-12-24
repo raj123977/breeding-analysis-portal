@@ -2,8 +2,8 @@ import io
 import numpy as np
 import pandas as pd
 import plotly.express as px
-import plotly.figure_factory as ff
 import plotly.graph_objects as go
+from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.spatial import ConvexHull
 from scipy.stats import (
     kurtosis,
@@ -13,17 +13,16 @@ from scipy.stats import (
     shapiro,
     skew,
 )
-from sklearn.cluster import KMeans
 from sklearn.decomposition import FactorAnalysis, PCA
 from sklearn.linear_model import Ridge
 from sklearn.model_selection import KFold, cross_val_predict
 import streamlit as st
 
 # ==========================================
-# PAGE CONFIGURATION & PRO CSS THEME
+# PAGE CONFIGURATION & ULTRA-PRO CSS THEME
 # ==========================================
 st.set_page_config(
-    page_title="Pro Predictive Breeding & Phenome Portal",
+    page_title="Ultra-Pro Predictive Breeding & Phenome Portal",
     page_icon="🌾",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -64,8 +63,8 @@ st.markdown(
     }
     </style>
     <div class="hero-banner">
-        <h1>🌾 Pro Predictive Breeding &amp; Trial Analysis Portal</h1>
-        <p>Exclusive 2D Analytics • Top 5–60 Sliders on Every Sheet • Switchable Chart Styles • Auto-Rep Heritability • GCA/SCA Cross Counts • Color-Coded 4-View GGE &amp; AMMI • WAASBY • MGIDI • GEBV</p>
+        <h1>🌾 Ultra-Pro Predictive Breeding &amp; Trial Analysis Portal</h1>
+        <p>Live Cluster-Colored Dendrogram • GCA/SCA Diagrams with Cross Counts &amp; % Yield Adv. • CV% vs. Heritability (H²) • Elite vs. Bottom Box/Violin &amp; Tables • 4-View Color-Coded GGE &amp; AMMI</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -88,7 +87,7 @@ ENV_PALETTE = [
 
 
 # ==========================================
-# HELPER: SWITCHABLE 2D RANKING CHART
+# HELPER: SWITCHABLE 2D RANKING CHART WITH CUSTOM TEXT LABELS
 # ==========================================
 def render_ranking_chart(
     df_in,
@@ -99,25 +98,30 @@ def render_ranking_chart(
     color_col=None,
     color_scale="Viridis",
     color_seq=None,
+    text_col=None,
     text_fmt=".1f",
     ascending=False,
 ):
-  """Renders a clean 2D chart in the user's chosen style."""
   d = df_in.copy()
+  use_text = text_col if text_col and text_col in d.columns else None
+
   if style == "Vertical Bar":
     fig = px.bar(
         d,
         x=y_col,
         y=x_col,
         color=color_col,
+        text=use_text,
         color_continuous_scale=color_scale if color_col else None,
         color_discrete_sequence=color_seq,
-        text_auto=text_fmt,
+        text_auto=False if use_text else text_fmt,
         title=title,
     )
     fig.update_layout(
         xaxis={
-            "categoryorder": "total ascending" if ascending else "total descending",
+            "categoryorder": "total ascending"
+            if ascending
+            else "total descending",
             "tickangle": -45,
         },
         plot_bgcolor="white",
@@ -126,6 +130,11 @@ def render_ranking_chart(
     fig = go.Figure()
     vals = d[x_col].values
     cats = d[y_col].astype(str).values
+    labels = (
+        d[use_text].astype(str).values
+        if use_text
+        else [f"{v:{text_fmt}}" for v in vals]
+    )
     base_color = color_seq[0] if color_seq else "#1565C0"
     for cat, val in zip(cats, vals):
       fig.add_trace(
@@ -143,9 +152,12 @@ def render_ranking_chart(
             x=vals,
             y=cats,
             mode="markers+text",
-            text=[f"{v:{text_fmt}}" for v in vals],
+            text=labels,
             textposition="middle right",
-            marker=dict(size=10, color=base_color, line=dict(width=1, color="white")),
+            textfont=dict(size=10),
+            marker=dict(
+                size=10, color=base_color, line=dict(width=1, color="white")
+            ),
             name=x_col,
         )
     )
@@ -153,28 +165,132 @@ def render_ranking_chart(
         title=title,
         xaxis_title=x_col,
         yaxis_title=y_col,
-        yaxis={"categoryorder": "total ascending" if ascending else "total descending"},
+        yaxis={
+            "categoryorder": "total ascending"
+            if ascending
+            else "total descending"
+        },
         plot_bgcolor="white",
-        height=max(420, min(900, len(d) * 20)),
+        height=max(420, min(950, len(d) * 24)),
     )
-  else:  # Horizontal Bar (default)
+  else:  # Horizontal Bar
     fig = px.bar(
         d,
         x=x_col,
         y=y_col,
         orientation="h",
         color=color_col,
+        text=use_text,
         color_continuous_scale=color_scale if color_col else None,
         color_discrete_sequence=color_seq,
-        text_auto=text_fmt,
+        text_auto=False if use_text else text_fmt,
         title=title,
     )
+    if use_text:
+      fig.update_traces(textposition="outside")
     fig.update_layout(
-        yaxis={"categoryorder": "total ascending" if ascending else "total descending"},
+        yaxis={
+            "categoryorder": "total ascending"
+            if ascending
+            else "total descending"
+        },
         plot_bgcolor="white",
-        height=max(420, min(900, len(d) * 20)),
+        height=max(420, min(950, len(d) * 24)),
     )
   return fig
+
+
+# ==========================================
+# HELPER: CLUSTER-COLORED PLOTLY DENDROGRAM
+# ==========================================
+def build_colored_dendrogram(feat_matrix, labels, n_clusters):
+  """Draws a hierarchical dendrogram where branch & leaf colors match exact K clusters."""
+  Z = linkage(feat_matrix, method="ward")
+  cluster_ids = fcluster(Z, t=n_clusters, criterion="maxclust")
+  n = len(labels)
+
+  # Map leaf order from DFS traversal of linkage matrix
+  def get_leaf_order(node_id):
+    if node_id < n:
+      return [node_id]
+    left = int(Z[node_id - n, 0])
+    right = int(Z[node_id - n, 1])
+    return get_leaf_order(left) + get_leaf_order(right)
+
+  order = get_leaf_order(2 * n - 2)
+  x_pos = {leaf: i for i, leaf in enumerate(order)}
+  y_pos = {i: 0.0 for i in range(n)}
+  node_clusters = {i: int(cluster_ids[i]) for i in range(n)}
+
+  # Compute coordinates & cluster assignment for internal nodes
+  for i in range(n - 1):
+    left = int(Z[i, 0])
+    right = int(Z[i, 1])
+    dist = float(Z[i, 2])
+    nid = n + i
+    x_pos[nid] = 0.5 * (x_pos[left] + x_pos[right])
+    y_pos[nid] = dist
+    node_clusters[nid] = (
+        node_clusters[left]
+        if node_clusters[left] == node_clusters[right]
+        else 0
+    )
+
+  fig = go.Figure()
+  for i in range(n - 1):
+    left = int(Z[i, 0])
+    right = int(Z[i, 1])
+    dist = float(Z[i, 2])
+    nid = n + i
+    c_id = node_clusters[nid]
+    clr = ENV_PALETTE[(c_id - 1) % len(ENV_PALETTE)] if c_id > 0 else "#607d8b"
+    fig.add_trace(
+        go.Scatter(
+            x=[x_pos[left], x_pos[left], x_pos[right], x_pos[right]],
+            y=[y_pos[left], dist, dist, y_pos[right]],
+            mode="lines",
+            line=dict(color=clr, width=2.2),
+            hoverinfo="skip",
+            showlegend=False,
+        )
+    )
+
+  # Add colored leaf markers matching clusters
+  ordered_labels = [labels[idx] for idx in order]
+  ordered_colors = [
+      ENV_PALETTE[(int(cluster_ids[idx]) - 1) % len(ENV_PALETTE)]
+      for idx in order
+  ]
+  ordered_clusters = [f"Cluster_{int(cluster_ids[idx])}" for idx in order]
+
+  fig.add_trace(
+      go.Scatter(
+          x=list(range(n)),
+          y=[0.0] * n,
+          mode="markers",
+          marker=dict(
+              size=9, color=ordered_colors, line=dict(width=1, color="white")
+          ),
+          text=[f"{lbl} ({cl})" for lbl, cl in zip(ordered_labels, ordered_clusters)],
+          hoverinfo="text",
+          showlegend=False,
+      )
+  )
+
+  fig.update_layout(
+      title=f"Cluster-Colored Hierarchical Dendrogram (Ward Linkage, K = {n_clusters})",
+      xaxis=dict(
+          tickmode="array",
+          tickvals=list(range(n)),
+          ticktext=ordered_labels,
+          tickangle=-90,
+      ),
+      yaxis_title="Euclidean Linkage Distance",
+      plot_bgcolor="white",
+      height=520,
+      margin=dict(b=130),
+  )
+  return fig, cluster_ids
 
 
 # ==========================================
@@ -533,26 +649,26 @@ if uploaded_file is not None:
         tab10,
         tab11,
     ) = st.tabs([
-        "📊 Normality, CV% & Corr.",
+        "📊 Normality, CV% & H²",
         "🏆 Yield Adv. (5 Checks)",
         "⚖️ WAASBY Stability",
         "🎯 MGIDI Multi-Trait",
-        "🧬 GCA/SCA & Cross Counts",
+        "🧬 GCA/SCA (+% & n)",
         "🔮 Genomic & Locus Effects",
         "📈 Modern GGE, AMMI & RN",
         "🎨 Elite Contrast & 4-Quad",
-        "🌳 Diversity & Dendrogram",
+        "🌳 Colored Dendrogram",
         "🖼️ Custom Image Gallery",
         "📄 Complete Final Report",
     ])
 
     # ====================================================
-    # TAB 1: NORMALITY, LOCATION CV%, ECDF & TRAIT CORRELATION
+    # TAB 1: NORMALITY, LOCATION CV% VS H², BOX & VIOLIN PLOTS
     # ====================================================
     with tab1:
       st.subheader(
-          f"📊 Normality Diagnostics, Location CV% & Trait Correlations:"
-          f" {primary_trait}"
+          f"📊 Normality, Location CV% vs. Heritability (H²), Box & Violin"
+          f" Plots: {primary_trait}"
       )
       gp1, gp2, gp3, gp4, gp5 = st.columns(5)
       gp1.metric("Genotypic Var (σ²G)", f"{var_g:.2f}")
@@ -569,6 +685,13 @@ if uploaded_file is not None:
           sd_v = float(np.std(vals, ddof=1))
           cv_pct = (sd_v / mean_v * 100) if mean_v != 0 else np.nan
           w_stat, p_val = shapiro(vals[:5000])
+          # Per-location H2 approximation
+          g_stats = g.groupby(genotype_col)[primary_trait].agg(["mean", "var"])
+          loc_r = max(1, g[rep_col].nunique())
+          v_p_l = float(g_stats["mean"].var()) if len(g_stats) > 1 else 0.0
+          v_e_l = float(g_stats["var"].dropna().mean()) if not g_stats["var"].dropna().empty else 0.0
+          v_g_l = max(0.0, v_p_l - (v_e_l / loc_r))
+          h2_l = (v_g_l / v_p_l) if v_p_l > 0 else 0.0
           quality = (
               "Excellent (<10%)"
               if cv_pct < 10
@@ -577,10 +700,11 @@ if uploaded_file is not None:
           loc_rows.append({
               "Location": loc,
               "N": len(vals),
-              "Reps": g[rep_col].nunique(),
+              "Reps": loc_r,
               "Mean": round(mean_v, 2),
               "SD": round(sd_v, 2),
               "CV%": round(cv_pct, 2),
+              "Loc_H2": round(h2_l, 3),
               "Quality": quality,
               "Shapiro_W": round(w_stat, 4),
               "p_value": round(p_val, 4),
@@ -594,23 +718,44 @@ if uploaded_file is not None:
       c1, c2 = st.columns(2)
       with c1:
         if not loc_cv_df.empty:
-          fig_cv = px.bar(
-              loc_cv_df,
-              x="Location",
-              y="CV%",
-              color="Quality",
-              color_discrete_map={
-                  "Excellent (<10%)": "#2e7d32",
-                  "Good (10–20%)": "#f9a825",
-                  "High Error (>20%)": "#c62828",
-              },
-              text_auto=".1f",
-              title="Location-Wise Coefficient of Variation (CV%)",
+          # Dual-axis CV% vs Heritability chart
+          fig_cvh = go.Figure()
+          fig_cvh.add_trace(
+              go.Bar(
+                  x=loc_cv_df["Location"],
+                  y=loc_cv_df["CV%"],
+                  name="CV% (Lower = Better)",
+                  marker_color="#ef6c00",
+                  text=loc_cv_df["CV%"].round(1),
+                  textposition="outside",
+              )
           )
-          fig_cv.add_hline(y=10, line_dash="dash", line_color="green")
-          fig_cv.add_hline(y=20, line_dash="dash", line_color="red")
-          fig_cv.update_layout(plot_bgcolor="white")
-          st.plotly_chart(fig_cv, use_container_width=True)
+          fig_cvh.add_trace(
+              go.Scatter(
+                  x=loc_cv_df["Location"],
+                  y=loc_cv_df["Loc_H2"],
+                  name="Heritability H² (Higher = Better)",
+                  yaxis="y2",
+                  mode="lines+markers+text",
+                  text=loc_cv_df["Loc_H2"].round(2),
+                  textposition="top center",
+                  line=dict(color="#1565c0", width=3),
+                  marker=dict(size=10, symbol="diamond"),
+              )
+          )
+          fig_cvh.update_layout(
+              title="Location-Wise CV% vs. Heritability (H²)",
+              yaxis=dict(title="CV%"),
+              yaxis2=dict(
+                  title="Heritability (H²)",
+                  overlaying="y",
+                  side="right",
+                  range=[0, 1.15],
+              ),
+              plot_bgcolor="white",
+              legend=dict(orientation="h", y=1.12),
+          )
+          st.plotly_chart(fig_cvh, use_container_width=True)
       with c2:
         vals_all = clean_df[primary_trait].dropna().values
         (osm, osr), (slope, intercept, r_qq) = probplot(vals_all, dist="norm")
@@ -641,50 +786,54 @@ if uploaded_file is not None:
         )
         st.plotly_chart(fig_qq, use_container_width=True)
 
+      # Standalone Box Plot & Violin Plot side-by-side
+      b1, b2 = st.columns(2)
+      with b1:
+        st.plotly_chart(
+            px.box(
+                clean_df,
+                x=env_col,
+                y=primary_trait,
+                color=env_col,
+                color_discrete_sequence=ENV_PALETTE,
+                points="outliers",
+                title=f"Box Plot by Location ({norm_mode})",
+            ).update_layout(plot_bgcolor="white"),
+            use_container_width=True,
+        )
+      with b2:
+        st.plotly_chart(
+            px.violin(
+                clean_df,
+                x=env_col,
+                y=primary_trait,
+                color=env_col,
+                color_discrete_sequence=ENV_PALETTE,
+                box=True,
+                points="all",
+                title=f"Violin Plot by Location ({norm_mode})",
+            ).update_layout(plot_bgcolor="white"),
+            use_container_width=True,
+        )
+
       c3, c4 = st.columns(2)
       with c3:
-        dist_view = st.radio(
-            "Distribution Plot Type:",
-            ["Histogram + Box", "Violin by Location", "ECDF Cumulative"],
-            horizontal=True,
+        st.plotly_chart(
+            px.histogram(
+                clean_df,
+                x=primary_trait,
+                marginal="box",
+                nbins=25,
+                color_discrete_sequence=["#00897b"],
+                title=f"Histogram & Boxplot ({norm_mode})",
+            ).update_layout(plot_bgcolor="white"),
+            use_container_width=True,
         )
-        if dist_view == "Histogram + Box":
-          fig_d = px.histogram(
-              clean_df,
-              x=primary_trait,
-              marginal="box",
-              nbins=25,
-              color_discrete_sequence=["#00897b"],
-              title=f"Histogram & Boxplot ({norm_mode})",
-          )
-        elif dist_view == "Violin by Location":
-          fig_d = px.violin(
-              clean_df,
-              x=env_col,
-              y=primary_trait,
-              color=env_col,
-              color_discrete_sequence=ENV_PALETTE,
-              box=True,
-              points="outliers",
-              title=f"Violin Plot by Location ({norm_mode})",
-          )
-        else:
-          fig_d = px.ecdf(
-              clean_df,
-              x=primary_trait,
-              color=env_col,
-              color_discrete_sequence=ENV_PALETTE,
-              title=f"ECDF Cumulative Distribution ({norm_mode})",
-          )
-        fig_d.update_layout(plot_bgcolor="white")
-        st.plotly_chart(fig_d, use_container_width=True)
-
       with c4:
         if len(trait_cols) >= 2:
-          corr_mat = clean_df[trait_cols].corr()
           st.plotly_chart(
               px.imshow(
-                  corr_mat,
+                  clean_df[trait_cols].corr(),
                   text_auto=".2f",
                   color_continuous_scale="RdBu_r",
                   zmin=-1,
@@ -694,7 +843,16 @@ if uploaded_file is not None:
               use_container_width=True,
           )
         else:
-          st.info("Select ≥ 2 traits in the sidebar to view Trait Correlations.")
+          st.plotly_chart(
+              px.ecdf(
+                  clean_df,
+                  x=primary_trait,
+                  color=env_col,
+                  color_discrete_sequence=ENV_PALETTE,
+                  title=f"ECDF Cumulative Distribution ({norm_mode})",
+              ).update_layout(plot_bgcolor="white"),
+              use_container_width=True,
+          )
 
     # ====================================================
     # TAB 2: YIELD ADVANTAGE OVER UP TO 5 CHECKS
@@ -706,12 +864,7 @@ if uploaded_file is not None:
       tc1, tc2 = st.columns([2, 1])
       with tc1:
         top_n_chk = st.slider(
-            "Select Top N Entries to Display (Tab 2):",
-            min_value=5,
-            max_value=60,
-            value=15,
-            step=5,
-            key="slider_t2",
+            "Select Top N Entries (Tab 2):", 5, 60, 15, step=5, key="slider_t2"
         )
       with tc2:
         sel_frac = st.slider("Selection Intensity (Top %):", 5, 50, 15, step=5)
@@ -949,12 +1102,12 @@ if uploaded_file is not None:
         st.info("Select ≥ 2 traits in the sidebar to compute MGIDI.")
 
     # ====================================================
-    # TAB 5: GCA / SCA WITH CROSS COUNTS & % YIELD ADVANTAGE
+    # TAB 5: GCA / SCA WITH CROSS COUNTS & +% YIELD ADVANTAGE ON DIAGRAMS
     # ====================================================
     with tab5:
       st.subheader(
-          f"🧬 Parental Lines GCA/SCA with Cross Counts & % Yield Advantage"
-          f" (vs {best_check_name})"
+          f"🧬 Parental Lines GCA/SCA — Diagrams Show Cross Counts (n) & +"
+          f" Yield Advantage (vs {best_check_name})"
       )
       if lt_valid_df.empty:
         st.warning("⚠️ No valid Line × Tester crosses found.")
@@ -979,10 +1132,15 @@ if uploaded_file is not None:
         )
         gca_f["GCA_Female"] = gca_f["Mean_Yield"] - overall_lt
         gca_f["EBV_Female"] = overall_lt + 2 * gca_f["GCA_Female"]
-        gca_f[f"%_Adv_vs_{best_check_name}"] = (
+        adv_col = f"%_Adv_vs_{best_check_name}"
+        gca_f[adv_col] = (
             (gca_f["Mean_Yield"] - best_check_val) / abs(best_check_val) * 100
             if best_check_val != 0
             else 0.0
+        )
+        gca_f["Label"] = gca_f.apply(
+            lambda r: f"{r['GCA_Female']:+.0f} | n={int(r['N_Crosses'])} | {r[adv_col]:+.1f}%",
+            axis=1,
         )
         gca_f["Status"] = np.where(
             gca_f["GCA_Female"] >= 0, "Positive (+)", "Negative (-)"
@@ -998,10 +1156,14 @@ if uploaded_file is not None:
         )
         gca_m["GCA_Male"] = gca_m["Mean_Yield"] - overall_lt
         gca_m["EBV_Male"] = overall_lt + 2 * gca_m["GCA_Male"]
-        gca_m[f"%_Adv_vs_{best_check_name}"] = (
+        gca_m[adv_col] = (
             (gca_m["Mean_Yield"] - best_check_val) / abs(best_check_val) * 100
             if best_check_val != 0
             else 0.0
+        )
+        gca_m["Label"] = gca_m.apply(
+            lambda r: f"{r['GCA_Male']:+.0f} | n={int(r['N_Crosses'])} | {r[adv_col]:+.1f}%",
+            axis=1,
         )
         gca_m["Status"] = np.where(
             gca_m["GCA_Male"] >= 0, "Positive (+)", "Negative (-)"
@@ -1032,7 +1194,7 @@ if uploaded_file is not None:
             - cross_df["GCA_Female"]
             - cross_df["GCA_Male"]
         )
-        cross_df[f"%_Adv_vs_{best_check_name}"] = (
+        cross_df[adv_col] = (
             (cross_df[primary_trait] - best_check_val)
             / abs(best_check_val)
             * 100
@@ -1051,42 +1213,48 @@ if uploaded_file is not None:
 
         p1, p2 = st.columns(2)
         with p1:
-          st.write(f"#### Top {top_n_gca} Female Lines: GCA & Cross Counts")
+          st.write(f"#### Top {top_n_gca} Female Lines: GCA, n & % Adv.")
           gf_top = gca_f.sort_values("GCA_Female", ascending=False).head(
               top_n_gca
           )
-          st.dataframe(gf_top, use_container_width=True)
           st.plotly_chart(
               render_ranking_chart(
                   gf_top,
                   x_col="GCA_Female",
                   y_col=line_col,
-                  title=f"Top {top_n_gca} Female Line GCA",
+                  title=f"Female GCA (GCA | n=Crosses | % Adv vs {best_check_name})",
                   style=global_chart_style,
                   color_col="Status",
+                  text_col="Label",
                   color_seq=["#2e7d32", "#c62828"],
                   ascending=True,
               ),
               use_container_width=True,
           )
+          st.dataframe(
+              gf_top.drop(columns=["Label"]), use_container_width=True
+          )
         with p2:
-          st.write(f"#### Top {top_n_gca} Male Testers: GCA & Cross Counts")
+          st.write(f"#### Top {top_n_gca} Male Testers: GCA, n & % Adv.")
           gm_top = gca_m.sort_values("GCA_Male", ascending=False).head(
               top_n_gca
           )
-          st.dataframe(gm_top, use_container_width=True)
           st.plotly_chart(
               render_ranking_chart(
                   gm_top,
                   x_col="GCA_Male",
                   y_col=tester_col,
-                  title=f"Top {top_n_gca} Male Tester GCA",
+                  title=f"Male GCA (GCA | n=Crosses | % Adv vs {best_check_name})",
                   style=global_chart_style,
                   color_col="Status",
+                  text_col="Label",
                   color_seq=["#1565c0", "#ef6c00"],
                   ascending=True,
               ),
               use_container_width=True,
+          )
+          st.dataframe(
+              gm_top.drop(columns=["Label"]), use_container_width=True
           )
 
         sca_piv = cross_df.pivot_table(
@@ -1103,6 +1271,11 @@ if uploaded_file is not None:
                 title=f"SCA Heatmap (Top {top_n_gca} Lines × Testers)",
                 aspect="auto",
             ),
+            use_container_width=True,
+        )
+        st.write(f"#### Top {top_n_gca} Hybrid Crosses (SCA & % Yield Advantage)")
+        st.dataframe(
+            cross_df.sort_values("SCA_Cross", ascending=False).head(top_n_gca),
             use_container_width=True,
         )
 
@@ -1152,7 +1325,6 @@ if uploaded_file is not None:
                 ).update_layout(plot_bgcolor="white"),
                 use_container_width=True,
             )
-
           with gc2:
             eff_rows = []
             for m in marker_cols:
@@ -1226,12 +1398,7 @@ if uploaded_file is not None:
       )
       if gxe_piv.shape[1] >= 2 and gxe_piv.shape[0] >= 3:
         top_n_gge = st.slider(
-            "Select Top N Entries for Biplot / Reaction Norms (Tab 7):",
-            5,
-            60,
-            25,
-            step=5,
-            key="slider_t7",
+            "Select Top N Entries (Tab 7):", 5, 60, 25, step=5, key="slider_t7"
         )
         top_names = (
             entry_stats.sort_values("Mean", ascending=False)
@@ -1340,17 +1507,18 @@ if uploaded_file is not None:
               var_name="Location",
               value_name=primary_trait,
           )
-          fig_rn = px.line(
-              rn_df,
-              x="Location",
-              y=primary_trait,
-              color=genotype_col,
-              markers=True,
-              color_discrete_sequence=ENV_PALETTE,
-              title=f"Reaction Norms Across Locations (Top {top_n_gge})",
+          st.plotly_chart(
+              px.line(
+                  rn_df,
+                  x="Location",
+                  y=primary_trait,
+                  color=genotype_col,
+                  markers=True,
+                  color_discrete_sequence=ENV_PALETTE,
+                  title=f"Reaction Norms Across Locations (Top {top_n_gge})",
+              ).update_layout(plot_bgcolor="white", height=540),
+              use_container_width=True,
           )
-          fig_rn.update_layout(plot_bgcolor="white", height=540)
-          st.plotly_chart(fig_rn, use_container_width=True)
 
         else:
           fig_gge = go.Figure()
@@ -1490,11 +1658,12 @@ if uploaded_file is not None:
         st.info("ℹ️ GGE Biplot requires ≥ 2 environments and ≥ 3 genotypes.")
 
     # ====================================================
-    # TAB 8: ELITE VS BOTTOM CONTRAST & 4-QUADRANT
+    # TAB 8: ELITE VS BOTTOM CONTRAST + BOX/VIOLIN + FULL TABLES
     # ====================================================
     with tab8:
       st.subheader(
-          "🎨 Elite vs. Bottom Contrast & 4-Quadrant Classification"
+          "🎨 Elite vs. Bottom Contrast, Box/Violin Comparison & 4-Quadrant"
+          " Tables"
       )
       top_n_eb = st.slider(
           "Select Top / Bottom N Entries (Tab 8):",
@@ -1506,10 +1675,11 @@ if uploaded_file is not None:
       )
       e_mean_df = (
           clean_df.groupby(genotype_col)[primary_trait]
-          .mean()
-          .sort_values(ascending=False)
+          .agg(["mean", "std", "count"])
+          .sort_values("mean", ascending=False)
           .reset_index()
       )
+      e_mean_df.columns = [genotype_col, primary_trait, "SD", "N_Obs"]
       top_e = e_mean_df.head(top_n_eb)
       bot_e = e_mean_df.tail(top_n_eb)
 
@@ -1527,6 +1697,8 @@ if uploaded_file is not None:
             ),
             use_container_width=True,
         )
+        st.write(f"#### Top {top_n_eb} Elite Table")
+        st.dataframe(top_e, use_container_width=True)
       with cc2:
         st.plotly_chart(
             render_ranking_chart(
@@ -1540,32 +1712,81 @@ if uploaded_file is not None:
             ),
             use_container_width=True,
         )
+        st.write(f"#### Bottom {top_n_eb} Entries Table")
+        st.dataframe(bot_e, use_container_width=True)
 
+      # Direct Contrast Box & Violin Plots (Top N vs Bottom N)
+      contrast_df = clean_df[
+          clean_df[genotype_col].isin(
+              top_e[genotype_col].tolist() + bot_e[genotype_col].tolist()
+          )
+      ].copy()
+      contrast_df["Group"] = np.where(
+          contrast_df[genotype_col].isin(top_e[genotype_col]),
+          f"Top {top_n_eb} Elite",
+          f"Bottom {top_n_eb}",
+      )
+      cv1, cv2 = st.columns(2)
+      with cv1:
+        st.plotly_chart(
+            px.box(
+                contrast_df,
+                x="Group",
+                y=primary_trait,
+                color="Group",
+                color_discrete_map={
+                    f"Top {top_n_eb} Elite": "#2e7d32",
+                    f"Bottom {top_n_eb}": "#c62828",
+                },
+                points="all",
+                title="Direct Contrast Box Plot: Elite vs. Bottom",
+            ).update_layout(plot_bgcolor="white"),
+            use_container_width=True,
+        )
+      with cv2:
+        st.plotly_chart(
+            px.violin(
+                contrast_df,
+                x="Group",
+                y=primary_trait,
+                color="Group",
+                color_discrete_map={
+                    f"Top {top_n_eb} Elite": "#2e7d32",
+                    f"Bottom {top_n_eb}": "#c62828",
+                },
+                box=True,
+                title="Direct Contrast Violin Plot: Elite vs. Bottom",
+            ).update_layout(plot_bgcolor="white"),
+            use_container_width=True,
+        )
+
+      # 4-Quadrant Classification + Full Table
       q_df = (
           clean_df.groupby(genotype_col)[primary_trait]
-          .agg(["mean", "std"])
+          .agg(["mean", "std", "count"])
           .reset_index()
       )
-      q_df["std"] = q_df["std"].fillna(0)
+      q_df.columns = [genotype_col, "Mean", "SD", "N_Obs"]
+      q_df["SD"] = q_df["SD"].fillna(0)
       med_mean, med_sd = (
-          float(q_df["mean"].median()),
-          float(q_df["std"].median()),
+          float(q_df["Mean"].median()),
+          float(q_df["SD"].median()),
       )
 
       def assign_tier(row):
-        if row["mean"] >= med_mean and row["std"] <= med_sd:
+        if row["Mean"] >= med_mean and row["SD"] <= med_sd:
           return "Tier 1: Elite & Consistent"
-        elif row["mean"] < med_mean and row["std"] <= med_sd:
+        elif row["Mean"] < med_mean and row["SD"] <= med_sd:
           return "Tier 2: Ultra-Consistent"
-        elif row["mean"] >= med_mean and row["std"] > med_sd:
+        elif row["Mean"] >= med_mean and row["SD"] > med_sd:
           return "Tier 3: High-Mean Specific Adaptation"
         return "Tier 4: Low Mean / Variable"
 
       q_df["Tier"] = q_df.apply(assign_tier, axis=1)
       fig_quad = px.scatter(
           q_df,
-          x="std",
-          y="mean",
+          x="SD",
+          y="Mean",
           color="Tier",
           hover_name=genotype_col,
           color_discrete_map={
@@ -1581,11 +1802,17 @@ if uploaded_file is not None:
       fig_quad.update_layout(plot_bgcolor="white", height=520)
       st.plotly_chart(fig_quad, use_container_width=True)
 
+      st.write("#### 4-Quadrant Classification Table")
+      st.dataframe(
+          q_df.sort_values(["Tier", "Mean"], ascending=[True, False]),
+          use_container_width=True,
+      )
+
     # ====================================================
-    # TAB 9: DIVERSITY & DENDROGRAM
+    # TAB 9: LIVE CLUSTER-COLORED DENDROGRAM & PCA
     # ====================================================
     with tab9:
-      st.subheader("🌳 Diversity Clustering & Hierarchical Dendrogram")
+      st.subheader("🌳 Live Cluster-Colored Hierarchical Dendrogram & PCA")
       d1, d2 = st.columns(2)
       with d1:
         top_n_dend = st.slider(
@@ -1604,45 +1831,47 @@ if uploaded_file is not None:
           .fillna(0)
           .astype(np.float64)
       )
-      if len(feat_df) >= 2:
+      dend_df = feat_df.head(top_n_dend)
+
+      if len(dend_df) >= 3:
         with d2:
           k = st.slider(
-              "Clusters (K):", 2, min(6, len(feat_df)), min(3, len(feat_df))
+              "Clusters (K) — Updates BOTH PCA & Dendrogram Colors:",
+              2,
+              min(8, len(dend_df) - 1),
+              min(3, len(dend_df) - 1),
           )
-        coords = PCA(n_components=min(2, feat_df.shape[1])).fit_transform(
-            feat_df.values
+        fig_dend, cluster_ids = build_colored_dendrogram(
+            dend_df.values, dend_df.index.astype(str).tolist(), k
         )
-        cl = KMeans(n_clusters=k, random_state=42, n_init=10).fit_predict(
-            feat_df.values
+        coords = PCA(n_components=min(2, dend_df.shape[1])).fit_transform(
+            dend_df.values
         )
         cl_df = pd.DataFrame({
-            genotype_col: feat_df.index.astype(str),
+            genotype_col: dend_df.index.astype(str),
             "PC1": coords[:, 0],
             "PC2": coords[:, 1] if coords.shape[1] > 1 else 0,
-            "Cluster": [f"Cluster_{c+1}" for c in cl],
+            "Cluster": [f"Cluster_{int(c)}" for c in cluster_ids],
         })
+        cmap = {
+            f"Cluster_{i+1}": ENV_PALETTE[i % len(ENV_PALETTE)] for i in range(k)
+        }
         st.plotly_chart(
             px.scatter(
                 cl_df,
                 x="PC1",
                 y="PC2",
                 color="Cluster",
-                color_discrete_sequence=ENV_PALETTE,
+                color_discrete_map=cmap,
                 hover_name=genotype_col,
-                title="2D PCA Diversity Clusters",
+                title=f"2D PCA Diversity Clusters (K = {k}, Synchronized with Dendrogram)",
             ).update_layout(plot_bgcolor="white"),
             use_container_width=True,
         )
-        dend = feat_df.head(top_n_dend)
-        fig_d = ff.create_dendrogram(
-            dend.values, labels=dend.index.astype(str).tolist()
-        )
-        fig_d.update_layout(
-            height=460,
-            title=f"Hierarchical Dendrogram (Top {top_n_dend})",
-            plot_bgcolor="white",
-        )
-        st.plotly_chart(fig_d, use_container_width=True)
+        st.plotly_chart(fig_dend, use_container_width=True)
+        st.dataframe(cl_df.sort_values("Cluster"), use_container_width=True)
+      else:
+        st.info("Need at least 3 genotypes to generate a dendrogram.")
 
     # ====================================================
     # TAB 10: CUSTOM UPLOADED IMAGE GALLERY
@@ -1701,7 +1930,7 @@ if uploaded_file is not None:
           clean_df.to_excel(writer, sheet_name="Normalized_Data", index=False)
           if "loc_cv_df" in locals():
             loc_cv_df.to_excel(
-                writer, sheet_name="Normality_Loc_CV", index=False
+                writer, sheet_name="Location_CV_and_H2", index=False
             )
           entry_stats.to_excel(
               writer, sheet_name="BLUP_5Check_Advantage", index=False
@@ -1711,15 +1940,21 @@ if uploaded_file is not None:
           if "mgidi_df" in locals():
             mgidi_df.to_excel(writer, sheet_name="MGIDI", index=False)
           if "gca_f" in locals():
-            gca_f.to_excel(writer, sheet_name="Female_GCA_EBV", index=False)
-            gca_m.to_excel(writer, sheet_name="Male_GCA_EBV", index=False)
+            gca_f.drop(columns=["Label"], errors="ignore").to_excel(
+                writer, sheet_name="Female_GCA_EBV", index=False
+            )
+            gca_m.drop(columns=["Label"], errors="ignore").to_excel(
+                writer, sheet_name="Male_GCA_EBV", index=False
+            )
             cross_df.to_excel(writer, sheet_name="SCA_Crosses", index=False)
+          top_e.to_excel(writer, sheet_name="Top_N_Elite", index=False)
+          bot_e.to_excel(writer, sheet_name="Bottom_N_Entries", index=False)
           q_df.to_excel(writer, sheet_name="4_Quadrant_Tiers", index=False)
 
         st.download_button(
             "📥 Download Master Excel Report (.xlsx)",
             buf.getvalue(),
-            "Pro_Predictive_Breeding_Report.xlsx",
+            "Ultra_Pro_Predictive_Breeding_Report.xlsx",
             mime="application/vnd.ms-excel",
         )
       with ex2:
