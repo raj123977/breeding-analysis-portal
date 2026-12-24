@@ -3,37 +3,38 @@ import itertools
 import numpy as np
 import pandas as pd
 import plotly.express as px
+import plotly.figure_factory as ff
 import plotly.graph_objects as go
 from scipy.spatial.distance import pdist, squareform
-from scipy.stats import linregress
+from scipy.stats import linregress, pearsonr
 from sklearn.cluster import KMeans
 from sklearn.decomposition import PCA
 from sklearn.linear_model import Ridge
+from sklearn.model_selection import KFold, cross_val_predict
 import streamlit as st
 
 # ==========================================
 # PAGE CONFIGURATION
 # ==========================================
 st.set_page_config(
-    page_title="Predictive Breeding & Parent Selection Portal",
+    page_title="All-In-One Predictive Breeding Portal",
     page_icon="🌾",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-st.title("🌾 Predictive Breeding & Parent Selection Portal")
+st.title("🌾 All-In-One Predictive Breeding & Trial Portal")
 st.markdown(
-    "Decision Support System for **Genomic/Phenotypic Breeding Value Estimation"
-    " (EBV/GEBV)**, **Cross Performance Prediction ($P_1 \\times P_2$)**,"
-    " **Heterotic Diversity Clustering**, and **Multi-Environment GxE"
-    " Stability**."
+    "Dual-Mode Quantitative Genetics Engine with complete **2D Visuals**:"
+    " **Histograms, Violins, Bar Charts, Diverging GCA Plots, Heatmaps,"
+    " Dendrograms, GGE Biplots, Reaction Norms, Radar Charts & GEBV Models**."
 )
 
 
 # ==========================================
 # HELPER: GENERATE SAMPLE EXCEL TEMPLATE
 # ==========================================
-def generate_sample_template():
+def generate_sample_template(include_markers=True):
   np.random.seed(42)
   lines = [f"Line_{i:02d}" for i in range(1, 9)]
   testers = [f"Tester_{j:02d}" for j in range(1, 4)]
@@ -45,25 +46,21 @@ def generate_sample_template():
     for rep in reps:
       for line in lines:
         for tester in testers:
-          yield_val = round(np.random.normal(6500, 800), 2)
-          dff_val = int(np.random.normal(90, 4))
-
-          m1 = np.random.choice([0, 1, 2], p=[0.25, 0.5, 0.25])
-          m2 = np.random.choice([0, 1, 2], p=[0.3, 0.4, 0.3])
-          m3 = np.random.choice([0, 1, 2], p=[0.2, 0.6, 0.2])
-
-          data.append({
+          row = {
               "Genotype_ID": f"{line} × {tester}",
               "Line": line,
               "Tester": tester,
               "Location_Env": env,
               "Replication": rep,
-              "Trait_Yield kg/h": yield_val,
-              "Trait_DFF": dff_val,
-              "M_Marker1": m1,
-              "M_Marker2": m2,
-              "M_Marker3": m3,
-          })
+              "Trait_Yield kg/h": round(np.random.normal(6500, 800), 2),
+              "Trait_DFF": int(np.random.normal(90, 4)),
+          }
+          if include_markers:
+            for m in range(1, 11):
+              row[f"M_SNP{m:02d}"] = np.random.choice(
+                  [0, 1, 2], p=[0.25, 0.5, 0.25]
+              )
+          data.append(row)
 
   sample_df = pd.DataFrame(data)
   buffer = io.BytesIO()
@@ -75,18 +72,26 @@ def generate_sample_template():
 # ==========================================
 # SIDEBAR CONTROL PANEL
 # ==========================================
-st.sidebar.header("📁 Data Input & Template")
+st.sidebar.header("📁 Data Input & Templates")
 
-template_bytes = generate_sample_template()
-st.sidebar.download_button(
-    label="📥 Download Predictive Breeding Excel Template",
-    data=template_bytes,
-    file_name="predictive_breeding_template.xlsx",
-    mime="application/vnd.ms-excel",
-)
+col_t1, col_t2 = st.sidebar.columns(2)
+with col_t1:
+  st.download_button(
+      label="📥 Genomic Template",
+      data=generate_sample_template(True),
+      file_name="breeding_template_genomic.xlsx",
+      mime="application/vnd.ms-excel",
+  )
+with col_t2:
+  st.download_button(
+      label="📥 Pheno Template",
+      data=generate_sample_template(False),
+      file_name="breeding_template_pheno.xlsx",
+      mime="application/vnd.ms-excel",
+  )
 
 uploaded_file = st.sidebar.file_uploader(
-    "Upload Your Trial Dataset (.xlsx or .csv)", type=["xlsx", "csv"]
+    "Upload Trial Dataset (.xlsx or .csv)", type=["xlsx", "csv"]
 )
 
 
@@ -100,10 +105,14 @@ def load_data(file):
 if uploaded_file is not None:
   try:
     df = load_data(uploaded_file)
-    st.sidebar.success("Dataset loaded successfully!")
-
-    cols = [str(c) for c in df.columns.tolist()]
+    cols = [str(c).strip() for c in df.columns.tolist()]
     df.columns = cols
+
+    # Auto-detect genotypic marker columns
+    marker_cols = [
+        c for c in cols if c.upper().startswith(("M_", "SNP_", "MARKER_"))
+    ]
+    has_genotypic_data = len(marker_cols) > 0
 
     def get_default_index(target_names, col_list, fallback=0):
       for name in target_names:
@@ -123,7 +132,7 @@ if uploaded_file is not None:
     )
 
     genotype_col_choice = st.sidebar.selectbox(
-        "Genotype / Entry ID Column:", genotype_options, index=selected_geno_idx
+        "Genotype / Entry ID:", genotype_options, index=selected_geno_idx
     )
 
     line_idx = get_default_index(
@@ -150,15 +159,13 @@ if uploaded_file is not None:
     )
     rep_col = st.sidebar.selectbox("Replication / Block:", cols, index=rep_idx)
 
-    # Safe string cleaning that preserves true missing values as 'MISSING_PARENT'
+    # Clean ID columns safely
     def clean_id_series(series):
-      s = series.copy()
-      # Identify actual NaNs or 'None' strings before casting
-      is_null = s.isna() | s.astype(str).str.strip().str.lower().isin(
+      is_null = series.isna() | series.astype(str).str.strip().str.lower().isin(
           ["none", "nan", "na", "null", ""]
       )
       s_clean = (
-          s.astype(str).str.replace(r"\.0$", "", regex=True).str.strip()
+          series.astype(str).str.replace(r"\.0$", "", regex=True).str.strip()
       )
       s_clean[is_null] = "CHECK_OR_UNKNOWN"
       return s_clean
@@ -175,7 +182,6 @@ if uploaded_file is not None:
       genotype_col = genotype_col_choice
       df[genotype_col] = clean_id_series(df[genotype_col])
 
-    # Trait and Marker Column Separation
     ignore_cols = {
         line_col,
         tester_col,
@@ -183,16 +189,11 @@ if uploaded_file is not None:
         rep_col,
         genotype_col,
         "Genotype_ID",
-    }
-    available_traits = [
-        c for c in cols if c not in ignore_cols and not c.startswith("M_")
-    ]
-    marker_cols = [c for c in cols if c.startswith("M_")]
+    } | set(marker_cols)
 
+    available_traits = [c for c in cols if c not in ignore_cols]
     if not available_traits:
-      st.error(
-          "❌ No quantitative trait columns found. Check your file mapping."
-      )
+      st.error("❌ No quantitative trait columns found.")
       st.stop()
 
     default_traits = [c for c in available_traits if "yield" in c.lower()] or [
@@ -203,119 +204,245 @@ if uploaded_file is not None:
     )
 
     if not trait_cols:
-      st.warning("⚠️ Select at least one quantitative trait to analyze.")
+      st.warning("⚠️ Select at least one trait to analyze.")
       st.stop()
 
-    primary_trait = st.selectbox("🎯 Focus Trait for Prediction:", trait_cols)
+    primary_trait = st.selectbox("🎯 Primary Focus Trait:", trait_cols)
 
-    # Force strict numeric conversion on all traits and markers
     for t in trait_cols:
       df[t] = pd.to_numeric(df[t], errors="coerce")
-
     for m in marker_cols:
       df[m] = pd.to_numeric(df[m], errors="coerce")
 
     clean_df = df.dropna(subset=[primary_trait]).copy()
     clean_df = clean_df[clean_df[genotype_col] != "CHECK_OR_UNKNOWN"]
 
-    if clean_df.empty:
-      st.error("❌ Dataset is empty after dropping missing trait values.")
-      st.stop()
-
-    # Separate valid Line x Tester crosses from Commercial Checks (where Line/Tester is None/Unknown)
     lt_valid_df = clean_df[
         (clean_df[line_col] != "CHECK_OR_UNKNOWN")
         & (clean_df[tester_col] != "CHECK_OR_UNKNOWN")
     ].copy()
 
-    # --- Metrics Dashboard Overview ---
-    st.markdown("### 📊 Dataset Overview")
+    # ==========================================
+    # AUTO-MODE DETECTION BANNER
+    # ==========================================
+    if has_genotypic_data:
+      st.success(
+          f"🧬 **GENOMIC + PHENOTYPIC MODE ACTIVE:** Detected"
+          f" **{len(marker_cols)} molecular marker(s)** and"
+          f" **{len(trait_cols)} phenotypic trait(s)**."
+      )
+    else:
+      st.info(
+          f"📊 **PHENOTYPIC-ONLY MODE ACTIVE:** No genotypic marker columns"
+          f" (`M_*`, `SNP_*`, `Marker_*`) detected. Running complete"
+          f" **BLUP, GCA/SCA, GGE Biplot, Dendrogram & Multi-Trait Selection**"
+          f" on **{len(trait_cols)} phenotypic trait(s)**."
+      )
+
+    # Top KPI Metrics
     m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Total Observations", len(clean_df))
-    m2.metric("Unique Genotypes", clean_df[genotype_col].nunique())
+    m1.metric("Observations", len(clean_df))
+    m2.metric("Trial Entries", clean_df[genotype_col].nunique())
     m3.metric("Female Lines", lt_valid_df[line_col].nunique())
     m4.metric("Male Testers", lt_valid_df[tester_col].nunique())
     m5.metric(f"Mean {primary_trait}", f"{clean_df[primary_trait].mean():.2f}")
 
-    # Tabs
-    tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
-        "📋 Data Inspector & Setup",
-        "🧬 Parental Breeding Values (EBV/GCA)",
-        "🔮 In-Silico Cross Prediction (P1 × P2)",
-        "🌳 Heterotic Diversity & Clusters",
-        "🌍 GxE Finlay-Wilkinson Stability",
-        "🕸️ Multi-Trait Selection Index",
-        "📥 Export Reports",
+    # Navigation Tabs
+    tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs([
+        "📋 Data & Distributions",
+        "🏆 Trial & Hybrid Evaluation",
+        "🧬 Parental Lines (GCA/SCA)",
+        "🔮 Genomic & Cross Prediction",
+        "📈 GGE Biplot & GxE Stability",
+        "🌳 Diversity & Dendrogram",
+        "🕸️ Multi-Trait Index",
+        "📥 Export Master Report",
     ])
 
     # ====================================================
-    # TAB 1: DATA INSPECTOR & SETUP
+    # TAB 1: DATA SUMMARY, DISTRIBUTIONS & CORRELATIONS
     # ====================================================
     with tab1:
-      st.subheader("📋 Dataset Inspection & Structure Guide")
-      c_guide, c_prev = st.columns([1, 1])
+      st.subheader("📋 Dataset Quality, Distributions & Correlations")
 
-      with c_guide:
-        st.markdown("""
-                #### Expected Format Checklist:
-                * **Genotype ID:** Hybrid or check entry code (e.g., `ANR-HY26621`, `27P37`).
-                * **Female Line:** Female parent code (leave blank or `None` for commercial checks).
-                * **Male Tester:** Male parent code (leave blank or `None` for commercial checks).
-                * **Location/Env:** Trial location code (e.g., `KAR`).
-                * **Replication:** Block or Rep number (`1`, `2`).
-                * **Traits:** Quantitative traits (e.g., `Trait_Yield kg/h`, `Trait_DFF`).
-                * *(Optional) Markers:* Prefix SNP columns with `M_` (values: `0, 1, 2`).
-                """)
-        check_count = len(clean_df) - len(lt_valid_df)
-        if check_count > 0:
+      c1, c2 = st.columns(2)
+      with c1:
+        st.write("#### Data Completeness per Column (%)")
+        comp = (1 - df[trait_cols + [env_col, genotype_col]].isna().mean()) * 100
+        fig_comp = px.bar(
+            x=comp.index,
+            y=comp.values,
+            text_auto=".1f",
+            labels={"x": "Column", "y": "Completeness (%)"},
+            color=comp.values,
+            color_continuous_scale="Greens",
+            title="Data Completeness Audit",
+        )
+        fig_comp.update_layout(yaxis_range=[0, 105])
+        st.plotly_chart(fig_comp, use_container_width=True)
+
+      with c2:
+        st.write(f"#### Distribution of {primary_trait}")
+        fig_hist = px.histogram(
+            clean_df,
+            x=primary_trait,
+            marginal="box",
+            nbins=25,
+            color_discrete_sequence=["#2e7d32"],
+            title=f"Histogram & Boxplot of {primary_trait}",
+        )
+        st.plotly_chart(fig_hist, use_container_width=True)
+
+      c3, c4 = st.columns(2)
+      with c3:
+        st.write(f"#### Trait Spread Across Locations (Violin Plot)")
+        fig_violin = px.violin(
+            clean_df,
+            x=env_col,
+            y=primary_trait,
+            color=env_col,
+            box=True,
+            points="outliers",
+            title=f"{primary_trait} Distribution by Location",
+        )
+        st.plotly_chart(fig_violin, use_container_width=True)
+
+      with c4:
+        if len(trait_cols) > 1:
+          st.write("#### Pairwise Trait Correlation Heatmap")
+          corr = clean_df[trait_cols].corr()
+          fig_corr = px.imshow(
+              corr,
+              text_auto=".2f",
+              color_continuous_scale="RdBu_r",
+              zmin=-1,
+              zmax=1,
+              title="Trait Correlation Matrix (r)",
+              aspect="auto",
+          )
+          st.plotly_chart(fig_corr, use_container_width=True)
+        else:
           st.info(
-              f"ℹ️ Detected **{check_count} check/unparented observations**"
-              " (where Line/Tester is None). They are included in Trial"
-              " Summaries, GxE Stability, and Selection Index, and safely"
-              " excluded from GCA/SCA parent math."
+              "Select 2 or more traits in the sidebar to view the Trait"
+              " Correlation Heatmap."
           )
 
-      with c_prev:
-        st.write("#### Uploaded Data Preview (First 10 Rows)")
-        st.dataframe(clean_df.head(10), use_container_width=True)
-
-      st.write("#### Quantitative Trait Summary Statistics")
+      st.write("#### Trait Summary Statistics")
       st.dataframe(clean_df[trait_cols].describe().T, use_container_width=True)
 
     # ====================================================
-    # TAB 2: PARENTAL BREEDING VALUES (EBV & GCA/SCA)
+    # TAB 2: TRIAL & HYBRID EVALUATION
     # ====================================================
     with tab2:
-      st.subheader(f"Parental Breeding Value & Combining Ability: {primary_trait}")
+      st.subheader(f"🏆 Trial Entry & Check Evaluation: {primary_trait}")
 
+      entry_stats = (
+          clean_df.groupby(genotype_col)[primary_trait]
+          .agg(["mean", "std", "count"])
+          .reset_index()
+      )
+      entry_stats.columns = [genotype_col, "Mean", "SD", "Count"]
+      entry_stats["SD"] = entry_stats["SD"].fillna(0)
+      entry_stats["SE"] = entry_stats["SD"] / np.sqrt(entry_stats["Count"])
+      entry_stats = entry_stats.sort_values("Mean", ascending=False)
+
+      # Shrinkage BLUP
+      grand_mean = clean_df[primary_trait].mean()
+      var_g = entry_stats["Mean"].var()
+      var_e = (entry_stats["SD"] ** 2).mean()
+      shrinkage = (
+          var_g / (var_g + var_e / max(1, entry_stats["Count"].mean()))
+          if (var_g + var_e) > 0
+          else 0.5
+      )
+      entry_stats["BLUP_Est"] = grand_mean + shrinkage * (
+          entry_stats["Mean"] - grand_mean
+      )
+
+      col_e1, col_e2 = st.columns(2)
+      with col_e1:
+        fig_top = px.bar(
+            entry_stats.head(20),
+            x="BLUP_Est",
+            y=genotype_col,
+            orientation="h",
+            error_x="SE",
+            color="BLUP_Est",
+            color_continuous_scale="Viridis",
+            title=f"Top 20 Trial Entries by BLUP ({primary_trait})",
+            text_auto=".1f",
+        )
+        fig_top.update_layout(yaxis={"categoryorder": "total ascending"})
+        st.plotly_chart(fig_top, use_container_width=True)
+
+      with col_e2:
+        fig_msd = px.scatter(
+            entry_stats,
+            x="SD",
+            y="Mean",
+            hover_name=genotype_col,
+            color="BLUP_Est",
+            color_continuous_scale="Plasma",
+            title="Mean Performance vs. Consistency (Std Dev)",
+            labels={"SD": "Standard Deviation (Lower = More Consistent)"},
+        )
+        fig_msd.add_hline(
+            y=grand_mean, line_dash="dash", annotation_text="Grand Mean"
+        )
+        st.plotly_chart(fig_msd, use_container_width=True)
+
+      # Cumulative Distribution Curve
+      sorted_vals = np.sort(entry_stats["Mean"].values)
+      pct = np.arange(1, len(sorted_vals) + 1) / len(sorted_vals) * 100
+      fig_ecdf = go.Figure(
+          go.Scatter(
+              x=sorted_vals,
+              y=pct,
+              mode="lines+markers",
+              line=dict(color="#1f77b4", width=2),
+              name="Entries",
+          )
+      )
+      fig_ecdf.update_layout(
+          title=f"Cumulative Percentile Distribution of {primary_trait}",
+          xaxis_title=f"Mean {primary_trait}",
+          yaxis_title="Percentile Rank (%)",
+      )
+      st.plotly_chart(fig_ecdf, use_container_width=True)
+
+      st.write("#### Full Trial Entry BLUP Ranking Table")
+      st.dataframe(entry_stats, use_container_width=True)
+
+    # ====================================================
+    # TAB 3: PARENTAL LINES EVALUATION (GCA, SCA, EBV, BAKER'S RATIO)
+    # ====================================================
+    with tab3:
+      st.subheader(
+          f"🧬 Parental Line Evaluation (GCA, SCA & EBV): {primary_trait}"
+      )
       if lt_valid_df.empty:
-        st.warning(
-            "⚠️ No valid Female Line × Male Tester pairs found in this dataset."
-        )
+        st.warning("⚠️ No valid Line × Tester crosses found for parental math.")
       else:
-        overall_trait_mean = float(lt_valid_df[primary_trait].mean())
+        overall_lt = float(lt_valid_df[primary_trait].mean())
 
-        # Female Lines GCA & EBV
-        female_means = lt_valid_df.groupby(line_col)[primary_trait].mean()
-        gca_female = (female_means - overall_trait_mean).reset_index()
+        gca_female = (
+            lt_valid_df.groupby(line_col)[primary_trait].mean() - overall_lt
+        ).reset_index()
         gca_female.columns = [line_col, "GCA_Female"]
-        gca_female["EBV_Female"] = (
-            overall_trait_mean + 2 * gca_female["GCA_Female"]
-        )
+        gca_female["EBV_Female"] = overall_lt + 2 * gca_female["GCA_Female"]
         gca_female["Status"] = np.where(
             gca_female["GCA_Female"] >= 0, "Positive (+)", "Negative (-)"
         )
 
-        # Male Testers GCA & EBV
-        male_means = lt_valid_df.groupby(tester_col)[primary_trait].mean()
-        gca_male = (male_means - overall_trait_mean).reset_index()
+        gca_male = (
+            lt_valid_df.groupby(tester_col)[primary_trait].mean() - overall_lt
+        ).reset_index()
         gca_male.columns = [tester_col, "GCA_Male"]
-        gca_male["EBV_Male"] = overall_trait_mean + 2 * gca_male["GCA_Male"]
+        gca_male["EBV_Male"] = overall_lt + 2 * gca_male["GCA_Male"]
         gca_male["Status"] = np.where(
             gca_male["GCA_Male"] >= 0, "Positive (+)", "Negative (-)"
         )
 
-        # Cross SCA
         cross_df = (
             lt_valid_df.groupby([line_col, tester_col, genotype_col])[
                 primary_trait
@@ -328,41 +455,59 @@ if uploaded_file is not None:
         )
         cross_df["SCA_Cross"] = (
             cross_df[primary_trait]
-            - overall_trait_mean
+            - overall_lt
             - cross_df["GCA_Female"]
             - cross_df["GCA_Male"]
         )
 
-        # GEBV genomic modeling if markers available
-        has_gebv = False
-        parent_gebv_dict = {}
+        # Baker's Ratio Gauge
+        var_gca = gca_female["GCA_Female"].var() + gca_male["GCA_Male"].var()
+        var_sca = cross_df["SCA_Cross"].var()
+        bakers_ratio = (
+            (2 * var_gca) / (2 * var_gca + var_sca)
+            if (2 * var_gca + var_sca) > 0
+            else 0.0
+        )
 
-        if marker_cols and len(lt_valid_df) >= 10:
-          try:
-            X = lt_valid_df[marker_cols].fillna(0).astype(np.float64)
-            y = lt_valid_df[primary_trait].astype(np.float64)
-            if X.var().sum() > 0:
-              ridge = Ridge(alpha=1.0)
-              ridge.fit(X, y)
-              lt_valid_df["Predicted_GEBV"] = ridge.predict(X)
-              has_gebv = True
-
-              parent_marker_df = (
-                  lt_valid_df.groupby(line_col)[marker_cols]
-                  .mean()
-                  .fillna(0)
-                  .astype(np.float64)
+        bk1, bk2 = st.columns([1, 2])
+        with bk1:
+          fig_gauge = go.Figure(
+              go.Indicator(
+                  mode="gauge+number",
+                  value=bakers_ratio,
+                  title={"text": "Baker's Ratio"},
+                  gauge={
+                      "axis": {"range": [0, 1]},
+                      "bar": {"color": "#2e7d32"},
+                      "steps": [
+                          {"range": [0, 0.3], "color": "#ffcdd2"},
+                          {"range": [0.3, 0.7], "color": "#fff9c4"},
+                          {"range": [0.7, 1.0], "color": "#c8e6c9"},
+                      ],
+                  },
               )
-              parent_gebvs = ridge.predict(parent_marker_df)
-              for p_name, g_val in zip(parent_marker_df.index, parent_gebvs):
-                parent_gebv_dict[str(p_name)] = float(g_val)
-          except Exception as e:
-            st.warning(f"Genomic model note: {e}")
+          )
+          fig_gauge.update_layout(height=250)
+          st.plotly_chart(fig_gauge, use_container_width=True)
+        with bk2:
+          if bakers_ratio > 0.7:
+            st.success(
+                "Strategy: **Additive gene action dominates** (Ratio > 0.70) —"
+                " favors pure-line selection & GCA-based parent selection."
+            )
+          elif bakers_ratio < 0.3:
+            st.info(
+                "Strategy: **Non-additive gene action dominates** (Ratio <"
+                " 0.30) — favors hybrid breeding & SCA testcross evaluation."
+            )
+          else:
+            st.info(
+                "Strategy: **Both additive & non-additive effects matter**"
+                " (0.30 – 0.70) — favors Reciprocal Recurrent Selection (RRS)."
+            )
 
         c1, c2 = st.columns(2)
-
         with c1:
-          st.write("#### Female Lines General Combining Ability (GCA)")
           fig_gcal = px.bar(
               gca_female.sort_values("GCA_Female"),
               x="GCA_Female",
@@ -373,14 +518,12 @@ if uploaded_file is not None:
                   "Positive (+)": "#2ca02c",
                   "Negative (-)": "#d62728",
               },
-              title="Female Parent GCA (Additive Effect)",
-              text_auto=".2f",
+              title="Female Line GCA Effects",
+              text_auto=".1f",
           )
-          fig_gcal.add_vline(x=0, line_dash="dash", line_color="black")
+          fig_gcal.add_vline(x=0, line_dash="dash")
           st.plotly_chart(fig_gcal, use_container_width=True)
-
         with c2:
-          st.write("#### Male Testers General Combining Ability (GCA)")
           fig_gcat = px.bar(
               gca_male.sort_values("GCA_Male"),
               x="GCA_Male",
@@ -391,57 +534,124 @@ if uploaded_file is not None:
                   "Positive (+)": "#1f77b4",
                   "Negative (-)": "#ff7f0e",
               },
-              title="Male Parent GCA (Additive Effect)",
-              text_auto=".2f",
+              title="Male Tester GCA Effects",
+              text_auto=".1f",
           )
-          fig_gcat.add_vline(x=0, line_dash="dash", line_color="black")
+          fig_gcat.add_vline(x=0, line_dash="dash")
           st.plotly_chart(fig_gcat, use_container_width=True)
 
-        st.write("#### Specific Combining Ability (SCA) Matrix Heatmap")
-        sca_pivot = cross_df.pivot_table(
-            index=line_col,
-            columns=tester_col,
-            values="SCA_Cross",
-            aggfunc="mean",
-        )
-        fig_sca_hm = px.imshow(
-            sca_pivot,
-            text_auto=".2f",
-            color_continuous_scale="RdBu_r",
-            title="SCA Heatmap (Line × Tester Specific Hybrid Non-Additive Effects)",
-            aspect="auto",
-        )
-        st.plotly_chart(fig_sca_hm, use_container_width=True)
+        c3, c4 = st.columns(2)
+        with c3:
+          sca_pivot = cross_df.pivot_table(
+              index=line_col,
+              columns=tester_col,
+              values="SCA_Cross",
+              aggfunc="mean",
+          )
+          fig_sca = px.imshow(
+              sca_pivot,
+              text_auto=".1f",
+              color_continuous_scale="RdBu_r",
+              title="SCA Matrix Heatmap (Line × Tester)",
+              aspect="auto",
+          )
+          st.plotly_chart(fig_sca, use_container_width=True)
+        with c4:
+          top_sca = cross_df.sort_values("SCA_Cross", ascending=False).head(15)
+          fig_sca_bar = px.bar(
+              top_sca,
+              x="SCA_Cross",
+              y=genotype_col,
+              orientation="h",
+              color="SCA_Cross",
+              color_continuous_scale="Tealrose",
+              title="Top 15 Hybrids by SCA",
+              text_auto=".1f",
+          )
+          fig_sca_bar.update_layout(yaxis={"categoryorder": "total ascending"})
+          st.plotly_chart(fig_sca_bar, use_container_width=True)
 
-        st.write("#### 📄 Complete Combining Ability & EBV Table")
-        st.dataframe(
-            cross_df[[
-                genotype_col,
-                line_col,
-                tester_col,
-                primary_trait,
-                "GCA_Female",
-                "GCA_Male",
-                "SCA_Cross",
-            ]].sort_values(by="SCA_Cross", ascending=False),
-            use_container_width=True,
-        )
+        st.dataframe(cross_df, use_container_width=True)
 
     # ====================================================
-    # TAB 3: IN-SILICO CROSS PREDICTION
+    # TAB 4: GENOMIC SELECTION (GEBV) & IN-SILICO CROSS PREDICTION
     # ====================================================
-    with tab3:
-      st.subheader("🔮 In-Silico Cross Prediction Engine")
-      st.markdown(
-          "Predict performance, complementary diversity, and expected"
-          " offspring value for **all possible future parental crosses** ($P_1"
-          " \\times P_2$) before executing them in the field."
-      )
+    with tab4:
+      st.subheader("🔮 Genomic Selection & In-Silico Cross Prediction")
 
-      if lt_valid_df.empty:
-        st.warning("⚠️ Valid parent columns are required for cross prediction.")
+      has_gebv = False
+      parent_gebv_dict = {}
+
+      if has_genotypic_data and len(clean_df) >= 10:
+        X = clean_df[marker_cols].fillna(0).astype(np.float64)
+        y = clean_df[primary_trait].astype(np.float64)
+
+        if X.var().sum() > 0:
+          model = Ridge(alpha=1.0)
+          n_splits = min(5, len(clean_df))
+          kf = KFold(n_splits=n_splits, shuffle=True, random_state=42)
+          cv_preds = cross_val_predict(model, X, y, cv=kf)
+          r_acc, _ = pearsonr(y, cv_preds)
+
+          model.fit(X, y)
+          clean_df["Predicted_GEBV"] = model.predict(X)
+          has_gebv = True
+
+          parent_m = (
+              lt_valid_df.groupby(line_col)[marker_cols]
+              .mean()
+              .fillna(0)
+              .astype(np.float64)
+          )
+          for p_name, g_val in zip(parent_m.index, model.predict(parent_m)):
+            parent_gebv_dict[str(p_name)] = float(g_val)
+
+          st.metric(
+              f"{n_splits}-Fold Cross-Validation Accuracy (r)", f"{r_acc:.3f}"
+          )
+
+          g1, g2 = st.columns(2)
+          with g1:
+            cv_df = pd.DataFrame({
+                genotype_col: clean_df[genotype_col],
+                "Observed": y,
+                "CV_Predicted": cv_preds,
+            })
+            fig_cv = px.scatter(
+                cv_df,
+                x="Observed",
+                y="CV_Predicted",
+                hover_name=genotype_col,
+                trendline="ols",
+                title=f"Observed vs. Cross-Validated GEBV ({primary_trait})",
+            )
+            st.plotly_chart(fig_cv, use_container_width=True)
+
+          with g2:
+            # Marker Effects Bar Chart
+            m_eff = pd.DataFrame({
+                "Marker": marker_cols,
+                "Effect": model.coef_,
+            }).sort_values("Effect", key=abs, ascending=False)
+            fig_meff = px.bar(
+                m_eff.head(15),
+                x="Effect",
+                y="Marker",
+                orientation="h",
+                color="Effect",
+                color_continuous_scale="RdBu_r",
+                title="Top 15 Influential SNP Marker Effects",
+            )
+            fig_meff.update_layout(yaxis={"categoryorder": "total ascending"})
+            st.plotly_chart(fig_meff, use_container_width=True)
       else:
-        # Use key=str to guarantee zero float-vs-str sorting errors
+        st.info(
+            "📊 No genotypic markers detected — Cross Prediction below uses"
+            " **Phenotypic Mid-Parent EBV**."
+        )
+
+      # In-Silico Cross Prediction
+      if not lt_valid_df.empty and "gca_female" in locals():
         all_parents = sorted(
             list(
                 set(lt_valid_df[line_col].tolist()).union(
@@ -450,40 +660,11 @@ if uploaded_file is not None:
             ),
             key=str,
         )
-
-        # Limit combinations if parent pool is huge (>60 parents) to keep UI fast
-        if len(all_parents) > 60:
-          st.info(
-              f"ℹ️ Large parent pool ({len(all_parents)} parents). Predicting"
-              " crosses among the top 40 parents by mean performance."
-          )
-          top_lines = (
-              lt_valid_df.groupby(line_col)[primary_trait]
-              .mean()
-              .nlargest(20)
-              .index.tolist()
-          )
-          top_testers = (
-              lt_valid_df.groupby(tester_col)[primary_trait]
-              .mean()
-              .nlargest(20)
-              .index.tolist()
-          )
-          all_parents = sorted(list(set(top_lines + top_testers)), key=str)
-
-        line_trait_profile = lt_valid_df.groupby(line_col)[trait_cols].mean()
-        tester_trait_profile = lt_valid_df.groupby(tester_col)[
-            trait_cols
-        ].mean()
-        parent_profile = (
-            pd.concat([line_trait_profile, tester_trait_profile])
-            .groupby(level=0)
-            .mean()
-            .fillna(0)
-            .astype(np.float64)
-        )
+        if len(all_parents) > 40:
+          all_parents = all_parents[:40]
 
         parent_ebvs = {}
+        overall_lt = float(lt_valid_df[primary_trait].mean())
         for p in all_parents:
           if p in gca_female[line_col].values:
             parent_ebvs[p] = float(
@@ -496,283 +677,130 @@ if uploaded_file is not None:
                 gca_male.loc[gca_male[tester_col] == p, "EBV_Male"].values[0]
             )
           else:
-            parent_ebvs[p] = overall_trait_mean
+            parent_ebvs[p] = overall_lt
 
-        possible_crosses = list(itertools.combinations(all_parents, 2))
-        cross_pred_data = []
-
-        parent_dist_matrix = squareform(
-            pdist(parent_profile.values.astype(np.float64), metric="euclidean")
-        )
-        parent_dist_df = pd.DataFrame(
-            parent_dist_matrix,
-            index=parent_profile.index.astype(str),
-            columns=parent_profile.index.astype(str),
-        )
-
-        tested_pairs = set(
-            zip(lt_valid_df[line_col], lt_valid_df[tester_col])
-        ).union(set(zip(lt_valid_df[tester_col], lt_valid_df[line_col])))
-
-        for p1, p2 in possible_crosses:
-          ebv1 = parent_ebvs.get(p1, overall_trait_mean)
-          ebv2 = parent_ebvs.get(p2, overall_trait_mean)
-          mid_parent_ebv = float((ebv1 + ebv2) / 2.0)
-
-          if p1 in parent_dist_df.index and p2 in parent_dist_df.columns:
-            val = parent_dist_df.loc[p1, p2]
-            gen_dist = (
-                float(val.iloc[0])
-                if isinstance(val, pd.Series)
-                else float(val)
-            )
-          else:
-            gen_dist = 0.0
-
-          if has_gebv and p1 in parent_gebv_dict and p2 in parent_gebv_dict:
-            predicted_cross_gebv = float(
-                (parent_gebv_dict[p1] + parent_gebv_dict[p2]) / 2.0
-            )
-          else:
-            predicted_cross_gebv = mid_parent_ebv
-
-          status = (
-              "Already Tested"
-              if (p1, p2) in tested_pairs
-              else "Untested Hybrid Prediction"
-          )
-
-          cross_pred_data.append({
-              "Predicted_Cross": f"{p1} × {p2}",
-              "Parent_1": p1,
-              "Parent_2": p2,
-              "Mid_Parent_EBV": mid_parent_ebv,
-              "Predicted_GEBV": predicted_cross_gebv,
-              "Parental_Divergence_Distance": gen_dist,
-              "Status": status,
-          })
-
-        pred_cross_df = pd.DataFrame(cross_pred_data).sort_values(
-            by="Predicted_GEBV", ascending=False
-        )
-
-        col_px1, col_px2 = st.columns(2)
-
-        with col_px1:
-          st.write("#### Top 15 Recommended In-Silico Crosses")
-          fig_top_cross = px.bar(
-              pred_cross_df.head(15),
-              x="Predicted_GEBV",
-              y="Predicted_Cross",
-              orientation="h",
-              color="Parental_Divergence_Distance",
-              color_continuous_scale="Viridis",
-              title="Predicted Cross GEBV (Color = Parental Genetic Divergence)",
-              text_auto=".2f",
-          )
-          fig_top_cross.update_layout(yaxis={"categoryorder": "total ascending"})
-          st.plotly_chart(fig_top_cross, use_container_width=True)
-
-        with col_px2:
-          st.write(
-              "#### Predicted Performance vs Parental Divergence (Heterosis)"
-          )
-          fig_cross_scat = px.scatter(
-              pred_cross_df.head(200),
-              x="Parental_Divergence_Distance",
-              y="Predicted_GEBV",
-              color="Status",
-              hover_name="Predicted_Cross",
-              title="Mid-Parent Performance vs Genetic Distance (Top 200)",
-              labels={
-                  "Parental_Divergence_Distance": "Parental Diversity Distance",
-                  "Predicted_GEBV": "Predicted Cross Performance",
-              },
-          )
-          fig_cross_scat.update_traces(marker=dict(size=10))
-          st.plotly_chart(fig_cross_scat, use_container_width=True)
-
-        st.write("#### 📄 Complete Predictive Parental Cross Ranking Table")
-        st.dataframe(pred_cross_df, use_container_width=True)
-
-    # ====================================================
-    # TAB 4: HETEROTIC DIVERSITY & CLUSTERING
-    # ====================================================
-    with tab4:
-      st.subheader("🌳 Genotypic Diversity & Heterotic Grouping")
-      st.markdown(
-          "Identify distinct genetic diversity clusters across all entries"
-          " (including checks) to prevent inbreeding and structure heterotic"
-          " pools."
-      )
-
-      if marker_cols:
-        div_source = st.radio(
-            "Diversity Matrix Source:",
-            ["Molecular Markers (M_)", "Phenotypic Trait Profiles"],
-            horizontal=True,
-        )
-      else:
-        div_source = "Phenotypic Trait Profiles"
-
-      if div_source == "Molecular Markers (M_)":
-        div_feat_df = (
-            clean_df.groupby(genotype_col)[marker_cols]
+        p_prof = (
+            pd.concat([
+                lt_valid_df.groupby(line_col)[trait_cols].mean(),
+                lt_valid_df.groupby(tester_col)[trait_cols].mean(),
+            ])
+            .groupby(level=0)
             .mean()
             .fillna(0)
             .astype(np.float64)
         )
-      else:
-        div_feat_df = (
-            clean_df.groupby(genotype_col)[trait_cols]
-            .mean()
-            .fillna(clean_df[trait_cols].mean())
-            .astype(np.float64)
+        p_dist = pd.DataFrame(
+            squareform(pdist(p_prof.values, metric="euclidean")),
+            index=p_prof.index.astype(str),
+            columns=p_prof.index.astype(str),
         )
 
-      if len(div_feat_df) >= 2:
-        max_k = min(6, len(div_feat_df))
-        k_clusters = st.slider(
-            "Select Number of Diversity Clusters (K):",
-            2,
-            max_k if max_k > 2 else 2,
-            min(3, max_k),
-        )
-
-        n_comp = min(2, div_feat_df.shape[1])
-        pca = PCA(n_components=n_comp)
-        coords = pca.fit_transform(div_feat_df.values)
-
-        kmeans = KMeans(n_clusters=k_clusters, random_state=42, n_init=10)
-        clusters = kmeans.fit_predict(div_feat_df.values)
-
-        cluster_df = pd.DataFrame({
-            genotype_col: div_feat_df.index.astype(str),
-            "PC1": coords[:, 0],
-            "PC2": coords[:, 1] if n_comp > 1 else np.zeros(len(coords)),
-            "Diversity_Cluster": [f"Cluster_{c+1}" for c in clusters],
-        })
-
-        col_d1, col_d2 = st.columns(2)
-
-        with col_d1:
-          st.write("#### 2D Population Structure (PCA Space)")
-          fig_pca = px.scatter(
-              cluster_df,
-              x="PC1",
-              y="PC2",
-              color="Diversity_Cluster",
-              hover_name=genotype_col,
-              title="2D Principal Component Diversity Plot",
-              color_discrete_sequence=px.colors.qualitative.Bold,
+        cross_preds = []
+        for p1, p2 in itertools.combinations(all_parents, 2):
+          mid_ebv = (
+              parent_ebvs.get(p1, overall_lt) + parent_ebvs.get(p2, overall_lt)
+          ) / 2.0
+          val = (
+              p_dist.loc[p1, p2]
+              if (p1 in p_dist.index and p2 in p_dist.columns)
+              else 0.0
           )
-          fig_pca.update_traces(marker=dict(size=11))
-          st.plotly_chart(fig_pca, use_container_width=True)
-
-        with col_d2:
-          st.write("#### Pairwise Genetic Distance Matrix Heatmap")
-          dist_m = squareform(pdist(div_feat_df.values, metric="euclidean"))
-          dist_df = pd.DataFrame(
-              dist_m,
-              index=div_feat_df.index.astype(str),
-              columns=div_feat_df.index.astype(str),
-          )
-
-          fig_hm = px.imshow(
-              dist_df,
-              color_continuous_scale="Viridis_r",
-              title="Pairwise Distance Heatmap (Yellow = Higher Diversity)",
-              aspect="auto",
-          )
-          st.plotly_chart(fig_hm, use_container_width=True)
-
-        st.write("#### 📄 Cluster Assignment Table")
-        st.dataframe(
-            cluster_df.sort_values("Diversity_Cluster"),
-            use_container_width=True,
-        )
-      else:
-        st.warning("⚠️ At least 2 entries are required for diversity clustering.")
-
-    # ====================================================
-    # TAB 5: GxE FINLAY-WILKINSON STABILITY
-    # ====================================================
-    with tab5:
-      st.subheader(
-          f"🌍 Multi-Environment GxE Stability (Finlay-Wilkinson Model):"
-          f" {primary_trait}"
-      )
-      st.markdown(
-          "Joint regression model: **Yield = Mean + $\\beta_i$ (Env_Index)**."
-          " Slope $\\beta_i$ measures environmental sensitivity."
-      )
-
-      env_means = clean_df.groupby(env_col)[primary_trait].mean()
-      grand_mean = float(clean_df[primary_trait].mean())
-      env_index = env_means - grand_mean
-
-      fw_rows = []
-      for g in clean_df[genotype_col].unique():
-        sub = clean_df[clean_df[genotype_col] == g]
-        g_env_means = sub.groupby(env_col)[primary_trait].mean()
-
-        aligned = (
-            pd.DataFrame({"Env_Index": env_index, "Geno_Mean": g_env_means})
-            .dropna()
-        )
-
-        if len(aligned) >= 2 and float(aligned["Env_Index"].std()) > 1e-6:
-          slope, intercept, r_val, p_val, std_err = linregress(
-              aligned["Env_Index"].values.astype(np.float64),
-              aligned["Geno_Mean"].values.astype(np.float64),
-          )
-          mean_p = float(aligned["Geno_Mean"].mean())
-
-          if slope > 1.1:
-            cat = "Favorable Environment Specialist (β > 1.1)"
-          elif slope < 0.9:
-            cat = "Stress Tolerant / Low-Input Specialist (β < 0.9)"
-          else:
-            cat = "Broadly Adapted / Stable (β ≈ 1.0)"
-
-          fw_rows.append({
-              genotype_col: str(g),
-              "Mean_Performance": mean_p,
-              "Regression_Slope_Beta": float(slope),
-              "R2_Stability": float(r_val**2) if not np.isnan(r_val) else 0.0,
-              "Adaptation_Category": cat,
+          dist_v = float(val.iloc[0]) if isinstance(val, pd.Series) else float(val)
+          cross_preds.append({
+              "Predicted_Cross": f"{p1} × {p2}",
+              "Mid_Parent_EBV": mid_ebv,
+              "Genetic_Distance": dist_v,
           })
 
-      fw_df = pd.DataFrame(fw_rows)
-
-      if not fw_df.empty:
-        c_fw1, c_fw2 = st.columns(2)
-
-        with c_fw1:
-          st.write("#### Adaptation Scatter Diagram")
-          fig_fw = px.scatter(
-              fw_df,
-              x="Regression_Slope_Beta",
-              y="Mean_Performance",
-              color="Adaptation_Category",
-              hover_name=genotype_col,
-              title="Performance Mean vs Environmental Sensitivity (Slope β)",
-              labels={
-                  "Regression_Slope_Beta": "Environmental Sensitivity (Slope β)",
-                  "Mean_Performance": f"Mean {primary_trait}",
-              },
+        pred_cross_df = pd.DataFrame(cross_preds).sort_values(
+            "Mid_Parent_EBV", ascending=False
+        )
+        cp1, cp2 = st.columns(2)
+        with cp1:
+          fig_cp = px.bar(
+              pred_cross_df.head(15),
+              x="Mid_Parent_EBV",
+              y="Predicted_Cross",
+              orientation="h",
+              color="Genetic_Distance",
+              color_continuous_scale="Viridis",
+              title="Top 15 Predicted Crosses (P1 × P2)",
+              text_auto=".1f",
           )
-          fig_fw.add_vline(
-              x=1.0, line_dash="dash", annotation_text="Average Slope β=1"
+          fig_cp.update_layout(yaxis={"categoryorder": "total ascending"})
+          st.plotly_chart(fig_cp, use_container_width=True)
+        with cp2:
+          fig_cps = px.scatter(
+              pred_cross_df.head(200),
+              x="Genetic_Distance",
+              y="Mid_Parent_EBV",
+              hover_name="Predicted_Cross",
+              title="Predicted Cross Value vs. Parental Diversity",
           )
-          fig_fw.add_hline(
-              y=grand_mean, line_dash="dash", annotation_text="Grand Mean"
-          )
-          fig_fw.update_traces(marker=dict(size=10))
-          st.plotly_chart(fig_fw, use_container_width=True)
+          st.plotly_chart(fig_cps, use_container_width=True)
 
-        with c_fw2:
-          st.write("#### Reaction Norm Plot Across Environments")
+    # ====================================================
+    # TAB 5: GGE BIPLOT, FINLAY-WILKINSON & REACTION NORMS
+    # ====================================================
+    with tab5:
+      st.subheader(f"📈 GGE Biplot & GxE Stability: {primary_trait}")
+
+      gxe_pivot = clean_df.pivot_table(
+          index=genotype_col,
+          columns=env_col,
+          values=primary_trait,
+          aggfunc="mean",
+      )
+
+      if gxe_pivot.shape[1] >= 2 and gxe_pivot.shape[0] >= 3:
+        # 1. GGE Biplot
+        gge_mat = gxe_pivot.fillna(gxe_pivot.mean())
+        gge_centered = gge_mat - gge_mat.mean(axis=0)
+        pca_gge = PCA(n_components=2)
+        g_scores = pca_gge.fit_transform(gge_centered.values)
+        e_loadings = pca_gge.components_.T * np.sqrt(
+            pca_gge.explained_variance_
+        )
+        var_exp = pca_gge.explained_variance_ratio_ * 100
+
+        fig_gge = go.Figure()
+        fig_gge.add_trace(
+            go.Scatter(
+                x=g_scores[:, 0],
+                y=g_scores[:, 1],
+                mode="markers+text",
+                text=gge_centered.index,
+                textposition="top center",
+                name="Genotypes",
+                marker=dict(size=8, color="#1f77b4"),
+            )
+        )
+        for i, env_name in enumerate(gge_centered.columns):
+          fig_gge.add_trace(
+              go.Scatter(
+                  x=[0, e_loadings[i, 0]],
+                  y=[0, e_loadings[i, 1]],
+                  mode="lines+text",
+                  text=["", str(env_name)],
+                  textposition="top center",
+                  name=f"Env: {env_name}",
+                  line=dict(color="#d62728", width=2, dash="dash"),
+              )
+          )
+        fig_gge.update_layout(
+            title=(
+                f"GGE Biplot ({primary_trait}) — PC1 ({var_exp[0]:.1f}%) vs PC2"
+                f" ({var_exp[1]:.1f}%)"
+            ),
+            xaxis_title=f"PC1 ({var_exp[0]:.1f}%)",
+            yaxis_title=f"PC2 ({var_exp[1]:.1f}%)",
+            height=500,
+        )
+        st.plotly_chart(fig_gge, use_container_width=True)
+
+        # 2. Reaction Norm + Finlay-Wilkinson
+        rn1, rn2 = st.columns(2)
+        with rn1:
           rn_df = (
               clean_df.groupby([genotype_col, env_col])[primary_trait]
               .mean()
@@ -784,89 +812,172 @@ if uploaded_file is not None:
               y=primary_trait,
               color=genotype_col,
               markers=True,
-              title="Reaction Norms Across Locations",
+              title="Reaction Norm Plot (Crossover Interactions)",
           )
           st.plotly_chart(fig_rn, use_container_width=True)
-
-        st.write("#### 📄 Finlay-Wilkinson Stability Summary")
-        st.dataframe(
-            fw_df.sort_values(by="Mean_Performance", ascending=False),
-            use_container_width=True,
-        )
+        with rn2:
+          env_sum = (
+              clean_df.groupby(env_col)[primary_trait]
+              .agg(["mean", "std", "count"])
+              .reset_index()
+          )
+          env_sum["se"] = env_sum["std"].fillna(0) / np.sqrt(env_sum["count"])
+          fig_env = px.bar(
+              env_sum,
+              x=env_col,
+              y="mean",
+              error_y="se",
+              color="mean",
+              color_continuous_scale="Viridis",
+              title=f"Mean {primary_trait} by Location (with SE)",
+              text_auto=".1f",
+          )
+          st.plotly_chart(fig_env, use_container_width=True)
       else:
-        st.warning(
-            "⚠️ Finlay-Wilkinson regression requires data across at least 2"
-            " distinct locations (currently only 1 location detected)."
+        st.info(
+            "ℹ️ GGE Biplot and Reaction Norms require at least **2"
+            " environments** and **3 genotypes**."
         )
 
     # ====================================================
-    # TAB 6: MULTI-TRAIT SELECTION INDEX
+    # TAB 6: DIVERSITY, PCA & HIERARCHICAL DENDROGRAM
     # ====================================================
     with tab6:
-      st.subheader("🕸️ Multi-Trait Parental Selection Index & Radar Profile")
+      st.subheader("🌳 Genetic Diversity, PCA & Dendrogram")
 
-      if len(trait_cols) > 1:
-        st.write(
-            "Assign relative economic weights to multi-trait Z-scores to build a"
-            " unified **Selection Index Score** (e.g., negative weight for"
-            " Days to Flowering if earlier maturity is desired)."
+      if has_genotypic_data:
+        source = st.radio(
+            "Clustering Based On:",
+            ["Genotypic Markers (SNP)", "Phenotypic Traits"],
+            horizontal=True,
+        )
+      else:
+        source = "Phenotypic Traits"
+
+      if source == "Genotypic Markers (SNP)":
+        feat_df = (
+            clean_df.groupby(genotype_col)[marker_cols]
+            .mean()
+            .fillna(0)
+            .astype(np.float64)
+        )
+      else:
+        feat_df = (
+            clean_df.groupby(genotype_col)[trait_cols]
+            .mean()
+            .fillna(clean_df[trait_cols].mean())
+            .astype(np.float64)
         )
 
+      if len(feat_df) >= 2:
+        k = st.slider(
+            "Number of Clusters (K):",
+            2,
+            min(6, len(feat_df)),
+            min(3, len(feat_df)),
+        )
+        n_comp = min(2, feat_df.shape[1])
+        coords = PCA(n_components=n_comp).fit_transform(feat_df.values)
+        clusters = KMeans(n_clusters=k, random_state=42, n_init=10).fit_predict(
+            feat_df.values
+        )
+
+        cluster_df = pd.DataFrame({
+            genotype_col: feat_df.index.astype(str),
+            "PC1": coords[:, 0],
+            "PC2": coords[:, 1] if n_comp > 1 else np.zeros(len(coords)),
+            "Cluster": [f"Cluster_{c+1}" for c in clusters],
+        })
+
+        d1, d2 = st.columns(2)
+        with d1:
+          fig_pca = px.scatter(
+              cluster_df,
+              x="PC1",
+              y="PC2",
+              color="Cluster",
+              hover_name=genotype_col,
+              title=f"2D PCA Diversity Clustering ({source})",
+          )
+          st.plotly_chart(fig_pca, use_container_width=True)
+        with d2:
+          dist_mat = squareform(pdist(feat_df.values, metric="euclidean"))
+          dist_df = pd.DataFrame(
+              dist_mat, index=feat_df.index, columns=feat_df.index
+          )
+          fig_dm = px.imshow(
+              dist_df,
+              color_continuous_scale="Viridis_r",
+              title="Pairwise Genetic Distance Heatmap",
+              aspect="auto",
+          )
+          st.plotly_chart(fig_dm, use_container_width=True)
+
+        # Dendrogram (top 30 entries max so labels stay readable)
+        st.write("#### Hierarchical Clustering Dendrogram")
+        dend_df = feat_df.head(30)
+        fig_dend = ff.create_dendrogram(
+            dend_df.values, labels=dend_df.index.astype(str).tolist()
+        )
+        fig_dend.update_layout(
+            height=450,
+            title="Hierarchical Clustering Tree (First 30 Genotypes)",
+            xaxis_title="Genotype",
+            yaxis_title="Euclidean Distance",
+        )
+        st.plotly_chart(fig_dend, use_container_width=True)
+
+    # ====================================================
+    # TAB 7: MULTI-TRAIT SELECTION INDEX & RADAR
+    # ====================================================
+    with tab7:
+      st.subheader("🕸️ Multi-Trait Selection Index & Radar Comparison")
+
+      if len(trait_cols) > 1:
         weights = {}
         w_cols = st.columns(len(trait_cols))
         for idx, t in enumerate(trait_cols):
           with w_cols[idx]:
             weights[t] = st.slider(f"Weight: {t}", -5.0, 5.0, 1.0, step=0.5)
 
-        parent_means = (
+        p_means = (
             clean_df.groupby(genotype_col)[trait_cols]
             .mean()
             .astype(np.float64)
         )
-        std_devs = parent_means.std().fillna(1.0)
-        std_devs[std_devs == 0] = 1.0
-        z_scores = (parent_means - parent_means.mean()) / std_devs
+        stds = p_means.std().fillna(1.0)
+        stds[stds == 0] = 1.0
+        z = (p_means - p_means.mean()) / stds
+        idx_score = sum(z[t].fillna(0) * weights[t] for t in trait_cols)
+        p_means["Selection_Index"] = idx_score
+        p_means = p_means.sort_values("Selection_Index", ascending=False)
 
-        idx_scores = np.zeros(len(parent_means))
-        for t in trait_cols:
-          idx_scores += z_scores[t].fillna(0) * weights[t]
-
-        parent_means["Selection_Index_Score"] = idx_scores
-        parent_means = parent_means.sort_values(
-            by="Selection_Index_Score", ascending=False
-        )
-
-        cr1, cr2 = st.columns(2)
-
-        with cr1:
-          st.write("#### Top Ranked Genotypes by Selection Index")
+        r1, r2 = st.columns(2)
+        with r1:
           fig_idx = px.bar(
-              parent_means.head(15).reset_index(),
-              x="Selection_Index_Score",
+              p_means.head(15).reset_index(),
+              x="Selection_Index",
               y=genotype_col,
               orientation="h",
-              color="Selection_Index_Score",
+              color="Selection_Index",
               color_continuous_scale="Viridis",
-              title="Top 15 Multi-Trait Selection Index",
+              title="Top 15 Entries by Selection Index",
               text_auto=".2f",
           )
           fig_idx.update_layout(yaxis={"categoryorder": "total ascending"})
           st.plotly_chart(fig_idx, use_container_width=True)
-
-        with cr2:
-          st.write("#### Multi-Trait Radar Profiles (Top 5 Genotypes)")
-          top5 = parent_means.head(5).index
-          min_v = parent_means[trait_cols].min()
-          max_v = parent_means[trait_cols].max()
+        with r2:
+          top5 = p_means.head(5).index
+          min_v, max_v = p_means[trait_cols].min(), p_means[trait_cols].max()
           diff_v = max_v - min_v
           diff_v[diff_v == 0] = 1.0
-          norm_radar = ((parent_means[trait_cols] - min_v) / diff_v).fillna(0)
+          norm_r = ((p_means[trait_cols] - min_v) / diff_v).fillna(0)
 
           fig_radar = go.Figure()
           for g in top5:
             fig_radar.add_trace(
                 go.Scatterpolar(
-                    r=norm_radar.loc[g].values,
+                    r=norm_r.loc[g].values,
                     theta=trait_cols,
                     fill="toself",
                     name=str(g),
@@ -874,66 +985,46 @@ if uploaded_file is not None:
             )
           fig_radar.update_layout(
               polar=dict(radialaxis=dict(visible=True, range=[0, 1])),
-              title="Normalized Trait Profile Comparison",
+              title="Top 5 Multi-Trait Radar Profile",
           )
           st.plotly_chart(fig_radar, use_container_width=True)
-
-        st.write("#### 📄 Multi-Trait Index Table")
-        st.dataframe(parent_means, use_container_width=True)
       else:
-        st.info(
-            "💡 Select multiple traits in the sidebar to activate the"
-            " Multi-Trait Selection Index."
-        )
+        st.info("Select 2 or more traits in the sidebar for Multi-Trait Index.")
 
     # ====================================================
-    # TAB 7: EXPORT MASTER REPORTS
+    # TAB 8: EXPORT MASTER REPORT
     # ====================================================
-    with tab7:
-      st.subheader("📥 Export Complete Predictive Breeding Report")
-      st.markdown(
-          "Download a multi-sheet Excel workbook containing raw data,"
-          " cross predictions, combining ability stats, stability parameters,"
-          " and cluster assignments."
-      )
-
-      master_buffer = io.BytesIO()
-      with pd.ExcelWriter(master_buffer, engine="xlsxwriter") as writer:
-        clean_df.to_excel(writer, sheet_name="Trial_Data", index=False)
-        if "pred_cross_df" in locals() and not pred_cross_df.empty:
-          pred_cross_df.to_excel(
-              writer, sheet_name="InSilico_Cross_Predictions", index=False
-          )
-        if "gca_female" in locals() and not gca_female.empty:
-          gca_female.to_excel(
-              writer, sheet_name="Female_GCA_EBV", index=False
-          )
+    with tab8:
+      st.subheader("📥 Export Complete Analysis Report")
+      buf = io.BytesIO()
+      with pd.ExcelWriter(buf, engine="xlsxwriter") as writer:
+        clean_df.to_excel(writer, sheet_name="Clean_Data", index=False)
+        entry_stats.to_excel(writer, sheet_name="Trial_BLUP_Ranking", index=False)
+        if "gca_female" in locals():
+          gca_female.to_excel(writer, sheet_name="Female_GCA_EBV", index=False)
           gca_male.to_excel(writer, sheet_name="Male_GCA_EBV", index=False)
           cross_df.to_excel(writer, sheet_name="SCA_Crosses", index=False)
-        if "cluster_df" in locals() and not cluster_df.empty:
-          cluster_df.to_excel(
-              writer, sheet_name="Diversity_Clusters", index=False
+        if "pred_cross_df" in locals():
+          pred_cross_df.to_excel(
+              writer, sheet_name="InSilico_Crosses", index=False
           )
-        if "fw_df" in locals() and not fw_df.empty:
-          fw_df.to_excel(writer, sheet_name="GxE_Stability_FW", index=False)
-        if "parent_means" in locals() and not parent_means.empty:
-          parent_means.to_excel(
-              writer, sheet_name="MultiTrait_Selection_Index", index=True
-          )
+        if "cluster_df" in locals():
+          cluster_df.to_excel(writer, sheet_name="Clusters", index=False)
+        if "p_means" in locals():
+          p_means.to_excel(writer, sheet_name="Selection_Index", index=True)
 
       st.download_button(
-          label="📥 Download Master Predictive Breeding Report (.xlsx)",
-          data=master_buffer.getvalue(),
-          file_name="Master_Predictive_Breeding_Report.xlsx",
+          label="📥 Download Master Excel Report (.xlsx)",
+          data=buf.getvalue(),
+          file_name="AllInOne_Predictive_Breeding_Report.xlsx",
           mime="application/vnd.ms-excel",
       )
 
   except Exception as err:
-    st.error(f"❌ Error executing predictive breeding analysis: {err}")
+    st.error(f"❌ Error executing analysis: {err}")
 
 else:
   st.info(
-      "👈 Upload an Excel (.xlsx) or CSV (.csv) trial file in the sidebar to"
-      " begin, or click 'Download Predictive Breeding Excel Template' to test"
-      " the portal."
+      "👈 Upload your Excel/CSV file in the sidebar (or download one of the"
+      " ready-to-use templates)."
   )
