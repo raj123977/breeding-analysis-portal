@@ -17,7 +17,7 @@ import streamlit as st
 # PAGE CONFIGURATION & HIGH-VISIBILITY CSS
 # ==========================================
 st.set_page_config(
-    page_title="Ultimate High-Visibility Predictive Breeding Portal",
+    page_title="Enterprise Predictive Breeding & Phenome Portal",
     page_icon="🌾",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -26,23 +26,27 @@ st.set_page_config(
 st.markdown(
     """
     <style>
+    .stApp {
+        background-color: #f8fafc;
+    }
     .hero-banner {
-        background: linear-gradient(120deg, #0b3c5d 0%, #1b5e20 50%, #00695c 100%);
-        padding: 1.4rem 1.8rem;
+        background: linear-gradient(120deg, #0b3c5d 0%, #00695c 45%, #2e7d32 80%, #f57c00 100%);
+        padding: 1.45rem 1.85rem;
         border-radius: 14px;
         color: white;
         margin-bottom: 1rem;
-        box-shadow: 0 6px 20px rgba(0,0,0,0.18);
+        box-shadow: 0 8px 22px rgba(11, 60, 93, 0.22);
     }
     .hero-banner h1 { color: #ffffff; margin: 0; font-size: 1.9rem; font-weight: 800; }
     .hero-banner p { color: #e0f7fa; margin: 0.35rem 0 0 0; font-size: 0.98rem; font-weight: 500; }
     div[data-testid="metric-container"] {
-        background: #ffffff;
+        background: linear-gradient(135deg, #ffffff 0%, #f1f5f9 100%);
         border: 1px solid #cbd5e1;
         border-left: 6px solid #1565c0;
+        border-top: 2px solid #2e7d32;
         padding: 0.65rem 0.95rem;
         border-radius: 10px;
-        box-shadow: 0 2px 8px rgba(0,0,0,0.06);
+        box-shadow: 0 3px 8px rgba(0,0,0,0.06);
     }
     .stTabs [data-baseweb="tab-list"] { gap: 6px; flex-wrap: wrap; }
     .stTabs [data-baseweb="tab"] {
@@ -50,23 +54,23 @@ st.markdown(
         border-radius: 8px 8px 0 0;
         padding: 8px 13px;
         font-weight: 700;
-        font-size: 0.86rem;
+        font-size: 0.85rem;
         color: #0f172a;
+        border: 1px solid #cbd5e1;
     }
     .stTabs [aria-selected="true"] {
-        background-color: #0b3c5d !important;
+        background: linear-gradient(90deg, #0b3c5d 0%, #1b5e20 100%) !important;
         color: #ffffff !important;
     }
     </style>
     <div class="hero-banner">
-        <h1>🌾 Ultimate Predictive Breeding &amp; Trial Analysis Portal</h1>
-        <p>High-Contrast 2D Visuals • Enlarged GCA/SCA Labels • Predictive Yield + DFF Crossing Plan • Tab-by-Tab Reading Guides • Box/Violin/Bar/Correlation Maps • Multi-User Safe</p>
+        <h1>🌾 Enterprise Predictive Breeding &amp; Trial Analysis Portal</h1>
+        <p>Individual Location CV% • Separate CV% vs. Heritability (H²) • Enlarged GCA/SCA • Predictive Yield + DFF Crossing Plan • Color-Coded 2D GGE &amp; AMMI • Multi-User Safe</p>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-# High-visibility, vivid 2D color palette
 ENV_PALETTE = [
     "#D32F2F",  # Vivid Red
     "#1565C0",  # Royal Blue
@@ -86,8 +90,7 @@ ENV_PALETTE = [
 # ==========================================
 # GLOBAL HIGH-VISIBILITY CHART STYLING
 # ==========================================
-def apply_pro_style(fig, title=None, height=500, left_margin=70, right_margin=40):
-  """Applies crisp white background, bold readable fonts, and generous margins."""
+def apply_pro_style(fig, title=None, height=500, left_margin=75, right_margin=45):
   fig.update_layout(
       title=dict(
           text=f"<b>{title}</b>" if title else None,
@@ -100,7 +103,7 @@ def apply_pro_style(fig, title=None, height=500, left_margin=70, right_margin=40
       paper_bgcolor="#ffffff",
       font=dict(family="Arial, sans-serif", size=13, color="#1e293b"),
       height=height,
-      margin=dict(l=left_margin, r=right_margin, t=65, b=65),
+      margin=dict(l=left_margin, r=right_margin, t=68, b=68),
       xaxis=dict(
           showgrid=True,
           gridcolor="#e2e8f0",
@@ -119,7 +122,7 @@ def apply_pro_style(fig, title=None, height=500, left_margin=70, right_margin=40
       ),
       legend=dict(
           font=dict(size=12, color="#0f172a"),
-          bgcolor="rgba(255,255,255,0.9)",
+          bgcolor="rgba(255,255,255,0.92)",
           bordercolor="#cbd5e1",
           borderwidth=1,
       ),
@@ -149,7 +152,7 @@ def render_ranking_chart(
     text_col=None,
     text_fmt=".1f",
     ascending=False,
-    left_margin=150,
+    left_margin=160,
     min_height=480,
 ):
   d = df_in.copy()
@@ -222,7 +225,7 @@ def render_ranking_chart(
         title=title,
         height=dyn_height,
         left_margin=left_margin,
-        right_margin=120,
+        right_margin=130,
     )
     fig.update_layout(
         xaxis_title=x_col,
@@ -233,7 +236,7 @@ def render_ranking_chart(
             else "total descending"
         },
     )
-  else:  # Horizontal Bar
+  else:
     fig = px.bar(
         d,
         x=x_col,
@@ -255,7 +258,7 @@ def render_ranking_chart(
         title=title,
         height=dyn_height,
         left_margin=left_margin,
-        right_margin=130,
+        right_margin=135,
     )
     fig.update_layout(
         yaxis={
@@ -386,6 +389,7 @@ if uploaded_file is not None:
     df = load_sheet_data(file_bytes, uploaded_file.name, selected_sheet).copy()
     cols = [str(c).strip() for c in df.columns.tolist()]
     df.columns = cols
+    df.reset_index(drop=True, inplace=True)
 
     marker_cols = [
         c for c in cols if c.upper().startswith(("M_", "SNP_", "MARKER_"))
@@ -480,15 +484,25 @@ if uploaded_file is not None:
 
     primary_trait = st.sidebar.selectbox("🎯 Primary Focus Trait:", trait_cols)
 
-    for t in trait_cols:
+    for t in available_traits:
       df[t] = pd.to_numeric(df[t], errors="coerce")
     for m in marker_cols:
       df[m] = pd.to_numeric(df[m], errors="coerce")
 
+    total_uploaded_rows = len(df)
     raw_clean_df = df.dropna(subset=[primary_trait]).copy()
     raw_clean_df = raw_clean_df[
         raw_clean_df[genotype_col] != "CHECK_OR_UNKNOWN"
     ]
+    skipped_rows = total_uploaded_rows - len(raw_clean_df)
+    if skipped_rows > 0:
+      st.sidebar.warning(
+          f"⚠️ {skipped_rows} row(s) skipped (blank/non-numeric `{primary_trait}` or missing entry ID)."
+      )
+
+    if raw_clean_df.empty:
+      st.error(f"❌ No valid numeric rows found for `{primary_trait}`.")
+      st.stop()
 
     # AUTO-DETECT REPLICATIONS
     detected_reps = max(
@@ -668,19 +682,19 @@ if uploaded_file is not None:
     ])
 
     # ====================================================
-    # TAB 1: NORMALITY, LOCATION CV% vs H², BOX/VIOLIN & CORR.
+    # TAB 1: INDIVIDUAL LOCATION CV% + SEPARATE CV% vs H²
     # ====================================================
     with tab1:
       st.subheader(
-          f"📊 Normality, Location CV% vs. Heritability (H²) & Trait"
-          f" Correlations: {primary_trait}"
+          f"📊 Individual Location CV%, Separate CV% vs. Heritability (H²) &"
+          f" Normality: {primary_trait}"
       )
       with st.expander("📖 How to Read This Tab"):
         st.markdown("""
-        * **CV% (<10% = Excellent, 10–20% = Good, >20% = High Error):** Lower CV% means cleaner, more reliable field data.
-        * **Heritability (H²):** Closer to **1.0** means genetic differences strongly drive performance; closer to **0** means environment noise dominates.
-        * **Box & Violin Plots:** Show data spread, median, and outliers per location. Wide violins show high variability.
-        * **Correlation Matrix (Pearson r):** **+1.0 (Red/Dark)** = traits increase together; **-1.0 (Blue)** = traits move in opposite directions.
+        * **Individual Location CV% Chart:** Shows experimental precision per site — **<10% (Green = Excellent)**, **10–20% (Amber = Good)**, **>20% (Red = High Error)**.
+        * **Separate CV% vs. Heritability (H²) Diagram:** Compares field error (CV%) against genetic signal (H²). Ideal locations have **low CV%** and **high H² (near 1.0)**.
+        * **Box, Violin & ECDF Plots:** Display spread, median, and outliers per location.
+        * **Correlation Matrix (Pearson r):** **+1.0 (Red)** = traits increase together; **-1.0 (Blue)** = traits move oppositely.
         """)
 
       gp1, gp2, gp3, gp4, gp5 = st.columns(5)
@@ -696,7 +710,7 @@ if uploaded_file is not None:
         if len(vals) >= 3:
           mean_v = float(np.mean(vals))
           sd_v = float(np.std(vals, ddof=1))
-          cv_pct = (sd_v / mean_v * 100) if mean_v != 0 else np.nan
+          cv_pct = (sd_v / abs(mean_v) * 100) if mean_v != 0 else np.nan
           w_stat, p_val = shapiro(vals[:5000])
           es_l = g.groupby(genotype_col)[primary_trait].agg(["mean", "std"])
           vp_l = float(es_l["mean"].var()) if len(es_l) > 1 else 0.0
@@ -727,8 +741,29 @@ if uploaded_file is not None:
       loc_cv_df = pd.DataFrame(loc_rows)
       st.dataframe(loc_cv_df, use_container_width=True)
 
-      c1, c2 = st.columns(2)
-      with c1:
+      # SEPARATE DIAGRAMS: (1) Individual Location CV% and (2) CV% vs Heritability (H²)
+      cv1, cv2 = st.columns(2)
+      with cv1:
+        if not loc_cv_df.empty:
+          fig_cv_only = px.bar(
+              loc_cv_df,
+              x="Location",
+              y="CV%",
+              color="Quality",
+              color_discrete_map={
+                  "Excellent (<10%)": "#2e7d32",
+                  "Good (10–20%)": "#f9a825",
+                  "High Error (>20%)": "#c62828",
+              },
+              text_auto=".1f",
+          )
+          fig_cv_only.update_traces(textposition="outside", cliponaxis=False)
+          fig_cv_only.add_hline(y=10, line_dash="dash", line_color="#2e7d32", annotation_text="10% Excellent")
+          fig_cv_only.add_hline(y=20, line_dash="dash", line_color="#c62828", annotation_text="20% Limit")
+          apply_pro_style(fig_cv_only, title="Individual Location CV% (Trial Precision)", height=480)
+          st.plotly_chart(fig_cv_only, use_container_width=True)
+
+      with cv2:
         if not loc_cv_df.empty:
           fig_cv_h2 = go.Figure()
           fig_cv_h2.add_trace(
@@ -749,12 +784,12 @@ if uploaded_file is not None:
                   yaxis="y2",
                   mode="lines+markers+text",
                   line=dict(color="#2e7d32", width=3.2),
-                  marker=dict(size=11),
+                  marker=dict(size=11, color="#2e7d32"),
                   text=loc_cv_df["H2_Loc"].round(2),
                   textposition="top center",
               )
           )
-          apply_pro_style(fig_cv_h2, title="Location CV% vs. Heritability (H²)", height=480)
+          apply_pro_style(fig_cv_h2, title="CV% vs. Heritability (H²) Comparison", height=480)
           fig_cv_h2.update_layout(
               yaxis=dict(title="CV (%)"),
               yaxis2=dict(
@@ -766,45 +801,12 @@ if uploaded_file is not None:
               legend=dict(orientation="h", y=1.14),
           )
           st.plotly_chart(fig_cv_h2, use_container_width=True)
-      with c2:
-        vals_all = clean_df[primary_trait].dropna().values
-        if len(vals_all) >= 3:
-          (osm, osr), (slope, intercept, r_qq) = probplot(vals_all, dist="norm")
-          fig_qq = go.Figure()
-          fig_qq.add_trace(
-              go.Scatter(
-                  x=osm,
-                  y=osr,
-                  mode="markers",
-                  name="Observed",
-                  marker=dict(color="#1565c0", size=6),
-              )
-          )
-          fig_qq.add_trace(
-              go.Scatter(
-                  x=osm,
-                  y=slope * osm + intercept,
-                  mode="lines",
-                  name="Normal Line",
-                  line=dict(color="#d32f2f", width=2.5, dash="dash"),
-              )
-          )
-          apply_pro_style(
-              fig_qq,
-              title=f"Normal Q-Q Plot ({norm_mode}) — R = {r_qq:.3f}",
-              height=480,
-          )
-          fig_qq.update_layout(
-              xaxis_title="Theoretical Quantiles",
-              yaxis_title=f"Ordered {primary_trait}",
-          )
-          st.plotly_chart(fig_qq, use_container_width=True)
 
       c3, c4 = st.columns(2)
       with c3:
         dist_view = st.radio(
             "Distribution Plot Type:",
-            ["Box Plot", "Violin Plot", "Histogram + Box", "ECDF Cumulative"],
+            ["Box Plot", "Violin Plot", "Histogram + Box", "ECDF Cumulative", "Normal Q-Q Plot"],
             horizontal=True,
         )
         if dist_view == "Box Plot":
@@ -837,7 +839,7 @@ if uploaded_file is not None:
               color_discrete_sequence=["#00897b"],
           )
           apply_pro_style(fig_d, title=f"Histogram & Boxplot ({norm_mode})", height=480)
-        else:
+        elif dist_view == "ECDF Cumulative":
           fig_d = px.ecdf(
               clean_df,
               x=primary_trait,
@@ -845,7 +847,43 @@ if uploaded_file is not None:
               color_discrete_sequence=ENV_PALETTE,
           )
           apply_pro_style(fig_d, title=f"ECDF Cumulative Distribution ({norm_mode})", height=480)
+        else:
+          vals_all = clean_df[primary_trait].dropna().values
+          if len(vals_all) >= 3 and np.std(vals_all) > 0:
+            (osm, osr), (slope, intercept, r_qq) = probplot(vals_all, dist="norm")
+            fig_d = go.Figure()
+            fig_d.add_trace(
+                go.Scatter(
+                    x=osm,
+                    y=osr,
+                    mode="markers",
+                    name="Observed",
+                    marker=dict(color="#1565c0", size=6),
+                )
+            )
+            fig_d.add_trace(
+                go.Scatter(
+                    x=osm,
+                    y=slope * osm + intercept,
+                    mode="lines",
+                    name="Normal Line",
+                    line=dict(color="#d32f2f", width=2.5, dash="dash"),
+                )
+            )
+            apply_pro_style(
+                fig_d,
+                title=f"Normal Q-Q Plot ({norm_mode}) — R = {r_qq:.3f}",
+                height=480,
+            )
+            fig_d.update_layout(
+                xaxis_title="Theoretical Quantiles",
+                yaxis_title=f"Ordered {primary_trait}",
+            )
+          else:
+            fig_d = go.Figure()
+            apply_pro_style(fig_d, title="Insufficient variance for Q-Q Plot", height=480)
         st.plotly_chart(fig_d, use_container_width=True)
+
       with c4:
         if len(trait_cols) >= 2:
           corr_mat = clean_df[trait_cols].corr()
@@ -856,7 +894,9 @@ if uploaded_file is not None:
               zmin=-1,
               zmax=1,
           )
-          apply_pro_style(fig_corr, title="Trait Correlation Matrix Heatmap (Pearson r)", height=480)
+          apply_pro_style(
+              fig_corr, title="Trait Correlation Matrix Heatmap (Pearson r)", height=480
+          )
           st.plotly_chart(fig_corr, use_container_width=True)
         else:
           st.info("Select ≥ 2 traits in the sidebar to view Trait Correlations.")
@@ -871,10 +911,8 @@ if uploaded_file is not None:
       with st.expander("📖 How to Read This Tab"):
         st.markdown("""
         * Bars **above 0%** outperform that specific commercial check; bars **below 0%** trail it.
-        * **BLUP** adjusts each entry's mean toward the grand mean based on heritability ($H^2$) to reduce noise.
-        * Switch between **Grouped Bar**, **Box Plot**, and **Violin Plot** below to inspect consistency across locations.
+        * **BLUP** shrinks noisy entry means toward the grand mean using heritability ($H^2$).
         """)
-
       tc1, tc2 = st.columns([2, 1])
       with tc1:
         top_n_chk = st.slider(
@@ -975,8 +1013,8 @@ if uploaded_file is not None:
       st.subheader(f"⚖️ WAASBY Stability & Productivity Index: {primary_trait}")
       with st.expander("📖 How to Read This Tab"):
         st.markdown("""
-        * **WAASBY (0–100):** Combines **Mean Performance (Y)** and **Stability (1/WAASB)**. Higher score = better overall hybrid.
-        * **WAASB vs. Mean Scatter:** Ideal genotypes sit in the **Top-Left** (High Mean, Low WAASB = stable).
+        * **WAASBY (0–100):** Combines **Mean Performance (Y)** and **Stability (1/WAASB)**. Higher = better overall hybrid.
+        * **WAASB vs. Mean Scatter:** Ideal genotypes sit in the **Top-Left** (High Mean, Low WAASB).
         """)
       gxe_piv = clean_df.pivot_table(
           index=genotype_col,
@@ -1051,7 +1089,6 @@ if uploaded_file is not None:
               hover_name=genotype_col,
               color="WAASBY",
               color_continuous_scale="Turbo",
-              size_max=14,
           )
           fig_ws.update_traces(marker=dict(size=10, line=dict(width=1, color="white")))
           fig_ws.add_hline(y=grand_m, line_dash="dash", line_color="black")
@@ -1069,7 +1106,6 @@ if uploaded_file is not None:
       with st.expander("📖 How to Read This Tab"):
         st.markdown("""
         * **Lower MGIDI Score = Closer to the Ideal Ideotype** across all selected traits simultaneously.
-        * **Radar Chart:** Larger shaded area means balanced superiority across traits (0–100 scale).
         """)
       if len(trait_cols) >= 2:
         top_n_mg = st.slider(
@@ -1152,7 +1188,7 @@ if uploaded_file is not None:
         st.info("Select ≥ 2 traits in the sidebar to compute MGIDI.")
 
     # ====================================================
-    # TAB 5: GCA / SCA (ENLARGED, HIGH-CLARITY LABELS!)
+    # TAB 5: GCA / SCA (ENLARGED, HIGH-CLARITY LABELS)
     # ====================================================
     with tab5:
       st.subheader(
@@ -1161,10 +1197,9 @@ if uploaded_file is not None:
       )
       with st.expander("📖 How to Read This Tab"):
         st.markdown("""
-        * **Positive GCA (+ Green/Blue):** Parent passes above-average yield potential to its hybrids.
         * **Bar Label Format:** **`GCA Effect | n=Number of Crosses | % Adv vs Best Check`**.
-        * **Baker's Ratio:** Closer to **1.0** = additive gene action dominates (GCA predicts hybrids well).
-        * **SCA Heatmap:** Red squares = specific cross combinations that outperform parental expectations.
+        * **Positive GCA (+ Green/Blue):** Parent increases hybrid yield above average.
+        * **SCA Heatmap:** Red cells = specific crosses that outperform parental expectations.
         """)
       if lt_valid_df.empty:
         st.warning("⚠️ No valid Line × Tester crosses found.")
@@ -1262,7 +1297,6 @@ if uploaded_file is not None:
         )
         st.metric("Baker's Ratio (2σ²GCA / (2σ²GCA + σ²SCA))", f"{bakers:.2f}")
 
-        # Full-width enlarged charts so side labels are 100% crisp & never cramped
         gf_top = gca_f.sort_values("GCA_Female", ascending=False).head(top_n_gca)
         st.plotly_chart(
             render_ranking_chart(
@@ -1322,7 +1356,7 @@ if uploaded_file is not None:
         st.plotly_chart(fig_sca, use_container_width=True)
 
     # ====================================================
-    # TAB 6: PREDICTIVE CROSSING PLAN (PREDICTED YIELD + DFF)
+    # TAB 6: PREDICTIVE CROSSING PLAN (YIELD + DFF)
     # ====================================================
     with tab6:
       st.subheader(
@@ -1330,9 +1364,8 @@ if uploaded_file is not None:
       )
       with st.expander("📖 How to Read This Tab"):
         st.markdown("""
-        * Explicitly select your **Yield column** and **DFF column** below—the portal calculates **both** using $\\hat{Y}_{ij} = \\mu + \\text{GCA}_i + \\text{GCA}_j$.
-        * **Green = Tested Crosses**, **Blue = New (Untested) Predicted Crosses**.
-        * In the **Yield vs. DFF Scatter Plot**, top-left points represent **High-Yielding, Early-Flowering** crosses.
+        * Select your **Yield column** and **DFF column** below — calculates both $\\hat{Y}_{ij} = \\mu + \\text{GCA}_i + \\text{GCA}_j$.
+        * **Top-Left in the Scatter Plot:** High-Yielding, Early-Flowering crosses.
         """)
       if lt_valid_df.empty:
         st.warning("⚠️ Need valid Line × Tester crosses to predict F₁s.")
@@ -1366,31 +1399,24 @@ if uploaded_file is not None:
           )
 
         cp_df = lt_valid_df.copy()
-        cp_df[cp_yield_col] = pd.to_numeric(df.loc[cp_df.index, cp_yield_col], errors="coerce")
+        cp_df[cp_yield_col] = df.loc[cp_df.index, cp_yield_col].values
         mu_y = float(cp_df[cp_yield_col].mean())
         gca_l_y = cp_df.groupby(line_col)[cp_yield_col].mean() - mu_y
         gca_t_y = cp_df.groupby(tester_col)[cp_yield_col].mean() - mu_y
 
         has_dff = cp_dff_col != "None"
         if has_dff:
-          cp_df[cp_dff_col] = pd.to_numeric(df.loc[cp_df.index, cp_dff_col], errors="coerce")
+          cp_df[cp_dff_col] = df.loc[cp_df.index, cp_dff_col].values
           mu_d = float(cp_df[cp_dff_col].mean())
           gca_l_d = cp_df.groupby(line_col)[cp_dff_col].mean() - mu_d
           gca_t_d = cp_df.groupby(tester_col)[cp_dff_col].mean() - mu_d
 
-        # Check yield benchmark for chosen yield column
         chk_y_val = mu_y
         if selected_checks:
-          chk_y_s = pd.to_numeric(
-              df.loc[df[genotype_col].isin(selected_checks), cp_yield_col],
-              errors="coerce",
-          )
-          if chk_y_s.notna().any():
+          chk_y_df = df.loc[df[genotype_col].isin(selected_checks)]
+          if not chk_y_df.empty and chk_y_df[cp_yield_col].notna().any():
             chk_y_val = float(
-                df.loc[df[genotype_col].isin(selected_checks)]
-                .groupby(genotype_col)[cp_yield_col]
-                .mean()
-                .max()
+                chk_y_df.groupby(genotype_col)[cp_yield_col].mean().max()
             )
 
         existing_pairs = set(zip(cp_df[line_col], cp_df[tester_col]))
@@ -1474,7 +1500,6 @@ if uploaded_file is not None:
       with st.expander("📖 How to Read This Tab"):
         st.markdown("""
         * **CV Accuracy (r):** Correlation between predicted GEBV and actual observed values (closer to **1.0** = stronger marker prediction).
-        * **Single-Locus Δ Effect:** Green bars = statistically significant markers ($p<0.05$) increasing trait performance.
         """)
       if has_genotypic_data and len(clean_df) >= 10:
         top_n_gen = st.slider(
@@ -1573,9 +1598,8 @@ if uploaded_file is not None:
       )
       with st.expander("📖 How to Read This Tab"):
         st.markdown("""
-        * **Which-Won-Where:** Vertex genotypes at the polygon corners are the **winning hybrids** for the locations inside their sector.
-        * **Mean vs. Stability (AEA):** Genotypes further along the blue arrow have higher mean yield; shorter dotted lines = **more stable**.
-        * **Discriminativeness vs. Representativeness:** Longer location arrows discriminate hybrids better; smaller angle to the average = more representative.
+        * **Which-Won-Where:** Vertex genotypes at polygon corners are the **winning hybrids** for the locations inside their sector.
+        * **Mean vs. Stability (AEA):** Further along the blue arrow = higher mean; shorter dotted line = more stable.
         """)
       gxe_piv = clean_df.pivot_table(
           index=genotype_col,
@@ -1835,14 +1859,14 @@ if uploaded_file is not None:
         st.info("ℹ️ GGE Biplot requires ≥ 2 environments and ≥ 3 genotypes.")
 
     # ====================================================
-    # TAB 9: ELITE CONTRAST & 4-QUADRANT (WITH FULL TABLES)
+    # TAB 9: ELITE CONTRAST & 4-QUADRANT (WITH TABLES)
     # ====================================================
     with tab9:
       st.subheader("🎨 Elite vs. Bottom Contrast & 4-Quadrant Classification")
       with st.expander("📖 How to Read This Tab"):
         st.markdown("""
-        * **Tier 1 (Green, Top-Left):** High Mean & Low SD — **Elite & Consistent** hybrids recommended for advancement.
-        * **Tier 3 (Orange, Top-Right):** High Mean but High SD — **Specific Adaptation** to favorable locations.
+        * **Tier 1 (Green, Top-Left):** High Mean & Low SD — **Elite & Consistent** hybrids.
+        * **Tier 3 (Orange, Top-Right):** High Mean, High SD — **Specific Adaptation**.
         """)
       top_n_eb = st.slider(
           "Select Top / Bottom N Entries (Tab 9):",
@@ -1949,8 +1973,7 @@ if uploaded_file is not None:
       st.subheader("🌳 Diversity Clustering & Cluster-Synced Dendrogram")
       with st.expander("📖 How to Read This Tab"):
         st.markdown("""
-        * Adjusting **Clusters (K)** updates both the **2D PCA Cluster Plot** and the **Dendrogram branch colors** simultaneously.
-        * Cross parents from **different clusters** to maximize heterosis.
+        * Adjusting **Clusters (K)** updates both the **2D PCA Cluster Plot** and **Dendrogram branch colors** simultaneously.
         """)
       d1, d2 = st.columns(2)
       with d1:
@@ -2104,7 +2127,7 @@ if uploaded_file is not None:
         st.download_button(
             "📥 Download Master Excel Report (.xlsx)",
             buf.getvalue(),
-            "Ultimate_Predictive_Breeding_Report.xlsx",
+            "Enterprise_Predictive_Breeding_Report.xlsx",
             mime="application/vnd.ms-excel",
         )
       with ex2:
