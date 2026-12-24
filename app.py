@@ -1,12 +1,10 @@
 import io
-import itertools
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.figure_factory as ff
 import plotly.graph_objects as go
 from scipy.spatial import ConvexHull
-from scipy.spatial.distance import pdist, squareform
 from scipy.stats import (
     kurtosis,
     mannwhitneyu,
@@ -22,7 +20,7 @@ from sklearn.model_selection import KFold, cross_val_predict
 import streamlit as st
 
 # ==========================================
-# PAGE CONFIGURATION
+# PAGE CONFIGURATION & COLORFUL CSS THEME
 # ==========================================
 st.set_page_config(
     page_title="Enterprise Predictive Breeding & Phenome Portal",
@@ -31,14 +29,61 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-st.title("🌾 Enterprise Predictive Breeding & Trial Portal")
 st.markdown(
-    "Publication-Grade 2D Analytics: **Auto-Rep Detection & Heritability (H² /"
-    " h² / GAM%)**, **GCA/SCA with Cross Counts & Yield Advantage**, **Modern"
-    " 3-View GGE Biplots**, **Normality & Location CV%**, **Up to 5 Checks**,"
-    " **WAASBY**, **MGIDI**, **GEBV**, **Elite Contrast & 4-Quadrant**, and"
-    " **Complete Final Report**."
+    """
+    <style>
+    .hero-banner {
+        background: linear-gradient(120deg, #1b5e20 0%, #00695c 50%, #1565c0 100%);
+        padding: 1.4rem 1.8rem;
+        border-radius: 12px;
+        color: white;
+        margin-bottom: 1rem;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.12);
+    }
+    .hero-banner h1 { color: white; margin: 0; font-size: 1.9rem; }
+    .hero-banner p { color: #e8f5e9; margin: 0.35rem 0 0 0; font-size: 0.98rem; }
+    div[data-testid="metric-container"] {
+        background: #ffffff;
+        border: 1px solid #e0e0e0;
+        border-left: 5px solid #1565c0;
+        padding: 0.65rem 0.9rem;
+        border-radius: 8px;
+        box-shadow: 0 1px 4px rgba(0,0,0,0.05);
+    }
+    .stTabs [data-baseweb="tab-list"] { gap: 6px; }
+    .stTabs [data-baseweb="tab"] {
+        background-color: #f1f5f9;
+        border-radius: 6px 6px 0 0;
+        padding: 8px 14px;
+        font-weight: 600;
+    }
+    .stTabs [aria-selected="true"] {
+        background-color: #1b5e20 !important;
+        color: white !important;
+    }
+    </style>
+    <div class="hero-banner">
+        <h1>🌾 Enterprise Predictive Breeding &amp; Trial Portal</h1>
+        <p>Publication-Grade 2D Analytics • Auto-Rep Heritability (H²/GCV/PCV/GAM%) • GCA/SCA Cross Counts &amp; Yield Adv. • Color-Coded 4-View GGE &amp; AMMI Biplots • WAASBY • MGIDI • GEBV</p>
+    </div>
+    """,
+    unsafe_allow_html=True,
 )
+
+ENV_PALETTE = [
+    "#D32F2F",  # Red
+    "#1565C0",  # Royal Blue
+    "#2E7D32",  # Emerald Green
+    "#EF6C00",  # Deep Orange
+    "#6A1B9A",  # Purple
+    "#00838F",  # Teal
+    "#C2185B",  # Magenta
+    "#F9A825",  # Amber
+    "#4E342E",  # Brown
+    "#0277BD",  # Cyan Blue
+    "#558B2F",  # Olive Green
+    "#283593",  # Indigo
+]
 
 
 # ==========================================
@@ -48,12 +93,12 @@ def generate_sample_template(include_markers=True):
   np.random.seed(42)
   lines = [f"Line_{i:02d}" for i in range(1, 16)]
   testers = [f"Tester_{j:02d}" for j in range(1, 4)]
-  envs = ["KAR", "HYD", "DEL"]
+  envs = ["KAR", "HYD", "DEL", "BLR"]
   reps = [1, 2, 3]
 
   data = []
   for env in envs:
-    env_offset = {"KAR": 0, "HYD": 600, "DEL": -500}[env]
+    env_offset = {"KAR": 0, "HYD": 600, "DEL": -500, "BLR": 250}[env]
     for rep in reps:
       for line in lines:
         for tester in testers:
@@ -253,7 +298,7 @@ if uploaded_file is not None:
         raw_clean_df[genotype_col] != "CHECK_OR_UNKNOWN"
     ]
 
-    # AUTO-DETECT NUMBER OF REPLICATIONS
+    # AUTO-DETECT REPLICATIONS
     detected_reps = max(
         1,
         int(
@@ -269,14 +314,15 @@ if uploaded_file is not None:
         "Replication Consideration:",
         [f"Auto-Detected ({detected_reps} reps)", "Manual Override"],
     )
-    if rep_mode == "Manual Override":
-      n_reps_used = st.sidebar.number_input(
-          "Set Replications (r):", min_value=1, max_value=20, value=detected_reps
-      )
-    else:
-      n_reps_used = detected_reps
+    n_reps_used = (
+        st.sidebar.number_input(
+            "Set Replications (r):", 1, 20, detected_reps
+        )
+        if rep_mode == "Manual Override"
+        else detected_reps
+    )
 
-    # Location Normalization Control
+    # Location Normalization
     st.sidebar.header("📏 Normalization & Checks")
     norm_mode = st.sidebar.radio(
         "Location Normalization:",
@@ -290,15 +336,15 @@ if uploaded_file is not None:
     clean_df = raw_clean_df.copy()
     if norm_mode == "Z-Score per Location":
       for t in trait_cols:
-        grp_mean = clean_df.groupby(env_col)[t].transform("mean")
-        grp_std = clean_df.groupby(env_col)[t].transform("std").replace(0, 1)
-        clean_df[t] = (clean_df[t] - grp_mean) / grp_std
+        gm = clean_df.groupby(env_col)[t].transform("mean")
+        gs = clean_df.groupby(env_col)[t].transform("std").replace(0, 1)
+        clean_df[t] = (clean_df[t] - gm) / gs
     elif norm_mode == "% of Location Mean":
       for t in trait_cols:
-        grp_mean = clean_df.groupby(env_col)[t].transform("mean").replace(0, 1)
-        clean_df[t] = (clean_df[t] / grp_mean) * 100.0
+        gm = clean_df.groupby(env_col)[t].transform("mean").replace(0, 1)
+        clean_df[t] = (clean_df[t] / gm) * 100.0
 
-    # Up to 5 Commercial Checks Selection
+    # Up to 5 Commercial Checks
     all_entries_sorted = sorted(
         clean_df[genotype_col].unique().tolist(), key=str
     )
@@ -323,7 +369,7 @@ if uploaded_file is not None:
         & (clean_df[tester_col] != "CHECK_OR_UNKNOWN")
     ].copy()
 
-    # Global Entry Stats & Variance Components / Heritability
+    # Global Entry Stats & Heritability
     entry_stats = (
         clean_df.groupby(genotype_col)[primary_trait]
         .agg(["mean", "std", "count"])
@@ -335,18 +381,26 @@ if uploaded_file is not None:
 
     n_envs = max(1, clean_df[env_col].nunique())
     grand_mean = float(clean_df[primary_trait].mean())
-    var_p_entry = float(entry_stats["Mean"].var()) if len(entry_stats) > 1 else 0.0
+    var_p_entry = (
+        float(entry_stats["Mean"].var()) if len(entry_stats) > 1 else 0.0
+    )
     var_e_plot = float((entry_stats["SD"] ** 2).mean())
-    var_g = max(0.0, var_p_entry - (var_e_plot / max(1, n_reps_used * n_envs)))
-    var_p = var_g + (var_e_plot / max(1, n_reps_used * n_envs))
+    denom = max(1, n_reps_used * n_envs)
+    var_g = max(0.0, var_p_entry - (var_e_plot / denom))
+    var_p = var_g + (var_e_plot / denom)
     h2_broad = (var_g / var_p) if var_p > 0 else 0.0
-    gcv_pct = (np.sqrt(var_g) / abs(grand_mean) * 100) if grand_mean != 0 else 0.0
-    pcv_pct = (np.sqrt(var_p) / abs(grand_mean) * 100) if grand_mean != 0 else 0.0
-    ga_val = 2.06 * np.sqrt(var_p) * h2_broad  # 5% selection intensity (i=2.06)
+    gcv_pct = (
+        (np.sqrt(var_g) / abs(grand_mean) * 100) if grand_mean != 0 else 0.0
+    )
+    pcv_pct = (
+        (np.sqrt(var_p) / abs(grand_mean) * 100) if grand_mean != 0 else 0.0
+    )
+    ga_val = 2.06 * np.sqrt(var_p) * h2_broad
     gam_pct = (ga_val / abs(grand_mean) * 100) if grand_mean != 0 else 0.0
-    entry_stats["BLUP"] = grand_mean + h2_broad * (entry_stats["Mean"] - grand_mean)
+    entry_stats["BLUP"] = grand_mean + h2_broad * (
+        entry_stats["Mean"] - grand_mean
+    )
 
-    # Best Check Value (for GCA/SCA & Check Advantage)
     best_check_val = grand_mean
     best_check_name = "Grand Mean"
     if selected_checks:
@@ -397,7 +451,7 @@ if uploaded_file is not None:
         "🎯 MGIDI Multi-Trait",
         "🧬 GCA/SCA & Cross Counts",
         "🔮 Genomic & Locus Effects",
-        "📈 Modern GGE Biplots (3 Views)",
+        "📈 Modern GGE & AMMI (Colorful)",
         "🎨 Elite Contrast & 4-Quad",
         "🌳 Diversity & Dendrogram",
         "🖼️ Custom Image Gallery",
@@ -413,7 +467,6 @@ if uploaded_file is not None:
           f" {primary_trait}"
       )
 
-      # Genetic Parameters Strip
       gp1, gp2, gp3, gp4, gp5 = st.columns(5)
       gp1.metric("Genotypic Var (σ²G)", f"{var_g:.2f}")
       gp2.metric("Phenotypic Var (σ²P)", f"{var_p:.2f}")
@@ -483,7 +536,7 @@ if uploaded_file is not None:
                 y=osr,
                 mode="markers",
                 name="Observed",
-                marker=dict(color="#1f77b4", size=5),
+                marker=dict(color="#1565c0", size=5),
             )
         )
         fig_qq.add_trace(
@@ -492,7 +545,7 @@ if uploaded_file is not None:
                 y=slope * osm + intercept,
                 mode="lines",
                 name="Normal Line",
-                line=dict(color="#d62728", dash="dash"),
+                line=dict(color="#d32f2f", dash="dash"),
             )
         )
         fig_qq.update_layout(
@@ -511,7 +564,7 @@ if uploaded_file is not None:
                 x=primary_trait,
                 marginal="box",
                 nbins=25,
-                color_discrete_sequence=["#2e7d32"],
+                color_discrete_sequence=["#00897b"],
                 title=f"Histogram & Boxplot ({norm_mode})",
             ).update_layout(plot_bgcolor="white"),
             use_container_width=True,
@@ -523,6 +576,7 @@ if uploaded_file is not None:
                 x=env_col,
                 y=primary_trait,
                 color=env_col,
+                color_discrete_sequence=ENV_PALETTE,
                 box=True,
                 points="outliers",
                 title=f"Violin Plot by Location ({norm_mode})",
@@ -553,7 +607,9 @@ if uploaded_file is not None:
         pct_cols = []
         for chk in selected_checks:
           chk_val = float(
-              entry_stats.loc[entry_stats[genotype_col] == chk, "Mean"].values[0]
+              entry_stats.loc[entry_stats[genotype_col] == chk, "Mean"].values[
+                  0
+              ]
           )
           col_name = f"% Adv vs {chk}"
           entry_stats[col_name] = (
@@ -587,6 +643,7 @@ if uploaded_file is not None:
             x=genotype_col,
             y="% Advantage",
             color="Check Comparison",
+            color_discrete_sequence=ENV_PALETTE,
             barmode="group",
             title=f"Top 12 Entries: % Yield Advantage Across {len(selected_checks)} Checks",
             text_auto=".1f",
@@ -662,7 +719,7 @@ if uploaded_file is not None:
               y=genotype_col,
               orientation="h",
               color="WAASBY",
-              color_continuous_scale="Viridis",
+              color_continuous_scale="Turbo",
               title=f"Top 20 Genotypes by WAASBY ({w_y}/{w_s})",
               text_auto=".1f",
           )
@@ -737,7 +794,7 @@ if uploaded_file is not None:
               y=genotype_col,
               orientation="h",
               color="MGIDI",
-              color_continuous_scale="Teal_r",
+              color_continuous_scale="Tealgrn_r",
               title="Top 20 Genotypes by MGIDI (Lower = Closer to Ideotype)",
               text_auto=".2f",
           )
@@ -748,13 +805,14 @@ if uploaded_file is not None:
         with mc2:
           top5 = mgidi_df.head(5)[genotype_col].tolist()
           fig_rad = go.Figure()
-          for g in top5:
+          for idx, g in enumerate(top5):
             fig_rad.add_trace(
                 go.Scatterpolar(
                     r=scaled.loc[g, trait_cols].values,
                     theta=trait_cols,
                     fill="toself",
                     name=str(g),
+                    line=dict(color=ENV_PALETTE[idx % len(ENV_PALETTE)]),
                 )
             )
           fig_rad.update_layout(
@@ -779,7 +837,6 @@ if uploaded_file is not None:
       else:
         overall_lt = float(lt_valid_df[primary_trait].mean())
 
-        # Female Line GCA + Number of Crosses (testers crossed) + % Yield Adv
         gca_f = (
             lt_valid_df.groupby(line_col)
             .agg(
@@ -799,7 +856,6 @@ if uploaded_file is not None:
             gca_f["GCA_Female"] >= 0, "Positive (+)", "Negative (-)"
         )
 
-        # Male Tester GCA + Number of Crosses (lines crossed) + % Yield Adv
         gca_m = (
             lt_valid_df.groupby(tester_col)
             .agg(
@@ -859,9 +915,7 @@ if uploaded_file is not None:
             if (2 * var_gca + var_sca) > 0
             else 0.0
         )
-        st.metric(
-            "Baker's Ratio (2σ²GCA / (2σ²GCA + σ²SCA))", f"{bakers:.2f}"
-        )
+        st.metric("Baker's Ratio (2σ²GCA / (2σ²GCA + σ²SCA))", f"{bakers:.2f}")
 
         p1, p2 = st.columns(2)
         with p1:
@@ -879,8 +933,8 @@ if uploaded_file is not None:
                   color="Status",
                   hover_data=["N_Crosses", f"%_Adv_vs_{best_check_name}"],
                   color_discrete_map={
-                      "Positive (+)": "#2ca02c",
-                      "Negative (-)": "#d62728",
+                      "Positive (+)": "#2e7d32",
+                      "Negative (-)": "#c62828",
                   },
                   title="Female Line GCA (hover for N Crosses & % Adv)",
               ).update_layout(plot_bgcolor="white"),
@@ -901,8 +955,8 @@ if uploaded_file is not None:
                   color="Status",
                   hover_data=["N_Crosses", f"%_Adv_vs_{best_check_name}"],
                   color_discrete_map={
-                      "Positive (+)": "#1f77b4",
-                      "Negative (-)": "#ff7f0e",
+                      "Positive (+)": "#1565c0",
+                      "Negative (-)": "#ef6c00",
                   },
                   title="Male Tester GCA (hover for N Crosses & % Adv)",
               ).update_layout(plot_bgcolor="white"),
@@ -960,6 +1014,7 @@ if uploaded_file is not None:
                     trendline="ols",
                     labels={"x": "Observed", "y": "CV Predicted GEBV"},
                     title="Observed vs. Cross-Validated GEBV",
+                    color_discrete_sequence=["#6a1b9a"],
                 ).update_layout(plot_bgcolor="white"),
                 use_container_width=True,
             )
@@ -971,7 +1026,9 @@ if uploaded_file is not None:
               absent = clean_df.loc[clean_df[m] == 0, primary_trait].dropna()
               if len(carriers) >= 2 and len(absent) >= 2:
                 delta = float(carriers.mean() - absent.mean())
-                _, pval = mannwhitneyu(carriers, absent, alternative="two-sided")
+                _, pval = mannwhitneyu(
+                    carriers, absent, alternative="two-sided"
+                )
                 sig = (
                     "Significant (p<0.05)"
                     if pval < 0.05
@@ -1006,7 +1063,7 @@ if uploaded_file is not None:
           st.plotly_chart(
               px.imshow(
                   m_piv,
-                  color_continuous_scale="Blues",
+                  color_continuous_scale="YlGnBu",
                   aspect="auto",
                   title="Marker Dosage Profile (0=Absent, 1=Het, 2=Intact)",
               ),
@@ -1019,11 +1076,11 @@ if uploaded_file is not None:
         )
 
     # ====================================================
-    # TAB 7: MODERN 3-VIEW GGE BIPLOT SUITE (YAN ET AL.)
+    # TAB 7: COLOR-CODED 4-VIEW GGE & AMMI BIPLOT SUITE
     # ====================================================
     with tab7:
       st.subheader(
-          f"📈 Modern 3-View GGE Biplot Suite (SVP = Genotype): {primary_trait}"
+          f"📈 Color-Coded Modern GGE & AMMI Biplot Suite: {primary_trait}"
       )
       gxe_piv = clean_df.pivot_table(
           index=genotype_col,
@@ -1055,175 +1112,253 @@ if uploaded_file is not None:
         e_max = max(np.abs(e_ld).max(), 1e-6)
         arrow_scale = 0.85 * (g_max / e_max)
         e_sc = e_ld * arrow_scale
+        env_names = [str(e) for e in centered.columns]
 
-        # Select GGE View
         gge_view = st.radio(
-            "Select Modern GGE Biplot View:",
+            "Select Biplot View:",
             [
-                "1. Which-Won-Where (Polygon View)",
-                "2. Mean vs. Stability (ATC / AEA View)",
+                "1. Which-Won-Where (Polygon)",
+                "2. Mean vs. Stability (AEA)",
                 "3. Discriminativeness vs. Representativeness",
+                "4. Location Correlation Heatmap & AMMI-1",
             ],
             horizontal=True,
         )
 
-        fig_gge = go.Figure()
-        fig_gge.add_hline(y=0, line_dash="dot", line_color="gray", opacity=0.5)
-        fig_gge.add_vline(x=0, line_dash="dot", line_color="gray", opacity=0.5)
+        if gge_view == "4. Location Correlation Heatmap & AMMI-1":
+          ac1, ac2 = st.columns(2)
+          with ac1:
+            env_corr = mat.corr()
+            st.plotly_chart(
+                px.imshow(
+                    env_corr,
+                    text_auto=".2f",
+                    color_continuous_scale="RdYlGn",
+                    zmin=-1,
+                    zmax=1,
+                    title="Inter-Location Correlation Heatmap (r)",
+                ).update_layout(plot_bgcolor="white"),
+                use_container_width=True,
+            )
+          with ac2:
+            # AMMI-1: Mean Yield vs IPCA1
+            g_mean = mat.mean(axis=1)
+            e_mean = mat.mean(axis=0)
+            gxe_int = mat.sub(g_mean, axis=0).sub(e_mean, axis=1) + mat.values.mean()
+            U, S, Vt = np.linalg.svd(gxe_int.values, full_matrices=False)
+            g_ipca1 = U[:, 0] * np.sqrt(S[0])
+            e_ipca1 = Vt[0, :] * np.sqrt(S[0])
 
-        if gge_view == "1. Which-Won-Where (Polygon View)":
-          # Convex Hull Polygon
-          hull = ConvexHull(g_sc)
-          hull_pts = np.append(hull.vertices, hull.vertices[0])
-          fig_gge.add_trace(
-              go.Scatter(
-                  x=g_sc[hull_pts, 0],
-                  y=g_sc[hull_pts, 1],
-                  mode="lines",
-                  line=dict(color="#2e7d32", width=2),
-                  name="Convex Hull Polygon",
+            fig_ammi = go.Figure()
+            fig_ammi.add_hline(y=0, line_dash="dash", line_color="gray")
+            fig_ammi.add_vline(
+                x=float(mat.values.mean()),
+                line_dash="dash",
+                line_color="#1565c0",
+            )
+            fig_ammi.add_trace(
+                go.Scatter(
+                    x=g_mean.values,
+                    y=g_ipca1,
+                    mode="markers+text",
+                    text=mat.index.astype(str),
+                    textposition="top center",
+                    textfont=dict(size=8),
+                    marker=dict(size=7, color="#37474f"),
+                    name="Genotypes",
+                )
+            )
+            for i, en in enumerate(env_names):
+              clr = ENV_PALETTE[i % len(ENV_PALETTE)]
+              fig_ammi.add_trace(
+                  go.Scatter(
+                      x=[float(e_mean.iloc[i])],
+                      y=[float(e_ipca1[i])],
+                      mode="markers+text",
+                      text=[f"<b>{en}</b>"],
+                      textposition="top center",
+                      textfont=dict(size=11, color=clr),
+                      marker=dict(
+                          size=12,
+                          symbol="diamond",
+                          color=clr,
+                          line=dict(width=1, color="black"),
+                      ),
+                      name=f"Loc: {en}",
+                  )
               )
-          )
-          # Perpendicular dividing rays from origin to each polygon edge
-          ray_len = g_max * 1.25
-          for i in range(len(hull.vertices)):
-            p1 = g_sc[hull.vertices[i]]
-            p2 = g_sc[hull.vertices[(i + 1) % len(hull.vertices)]]
-            edge = p2 - p1
-            perp = np.array([-edge[1], edge[0]])
-            norm = np.linalg.norm(perp)
-            if norm > 0:
-              perp = perp / norm
-              # Ensure ray points outward
-              if np.dot(perp, (p1 + p2) / 2) < 0:
-                perp = -perp
+            fig_ammi.update_layout(
+                title=f"AMMI-1 Biplot ({primary_trait} vs IPCA1)",
+                xaxis_title=f"Mean {primary_trait}",
+                yaxis_title="IPCA1 Score (Closer to 0 = More Stable)",
+                plot_bgcolor="white",
+                height=520,
+            )
+            st.plotly_chart(fig_ammi, use_container_width=True)
+
+        else:
+          fig_gge = go.Figure()
+          fig_gge.add_hline(y=0, line_dash="dot", line_color="#90a4ae")
+          fig_gge.add_vline(x=0, line_dash="dot", line_color="#90a4ae")
+
+          if gge_view == "1. Which-Won-Where (Polygon)":
+            hull = ConvexHull(g_sc)
+            hull_pts = np.append(hull.vertices, hull.vertices[0])
+            fig_gge.add_trace(
+                go.Scatter(
+                    x=g_sc[hull_pts, 0],
+                    y=g_sc[hull_pts, 1],
+                    mode="lines",
+                    line=dict(color="#2e7d32", width=2.4),
+                    fill="toself",
+                    fillcolor="rgba(46, 125, 50, 0.06)",
+                    name="Convex Hull Polygon",
+                )
+            )
+            ray_len = g_max * 1.3
+            for i in range(len(hull.vertices)):
+              p1 = g_sc[hull.vertices[i]]
+              p2 = g_sc[hull.vertices[(i + 1) % len(hull.vertices)]]
+              edge = p2 - p1
+              perp = np.array([-edge[1], edge[0]])
+              norm = np.linalg.norm(perp)
+              if norm > 0:
+                perp = perp / norm
+                if np.dot(perp, (p1 + p2) / 2) < 0:
+                  perp = -perp
+                fig_gge.add_trace(
+                    go.Scatter(
+                        x=[0, perp[0] * ray_len],
+                        y=[0, perp[1] * ray_len],
+                        mode="lines",
+                        line=dict(color="#607d8b", width=1.2, dash="dash"),
+                        showlegend=False,
+                    )
+                )
+
+          elif gge_view == "2. Mean vs. Stability (AEA)":
+            aea = e_sc.mean(axis=0)
+            aea_norm = np.linalg.norm(aea)
+            if aea_norm > 0:
+              aea_unit = aea / aea_norm
+              aea_perp = np.array([-aea_unit[1], aea_unit[0]])
+              span = g_max * 1.2
               fig_gge.add_trace(
                   go.Scatter(
-                      x=[0, perp[0] * ray_len],
-                      y=[0, perp[1] * ray_len],
+                      x=[-aea_unit[0] * span, aea_unit[0] * span],
+                      y=[-aea_unit[1] * span, aea_unit[1] * span],
                       mode="lines",
-                      line=dict(color="#888888", width=1, dash="dash"),
+                      line=dict(color="#1565c0", width=2.6),
+                      name="AEA Axis (Higher Mean →)",
+                  )
+              )
+              fig_gge.add_trace(
+                  go.Scatter(
+                      x=[-aea_perp[0] * span, aea_perp[0] * span],
+                      y=[-aea_perp[1] * span, aea_perp[1] * span],
+                      mode="lines",
+                      line=dict(color="#c62828", width=2, dash="dash"),
+                      name="Stability Axis",
+                  )
+              )
+              for gx, gy in g_sc:
+                proj = np.dot([gx, gy], aea_unit) * aea_unit
+                fig_gge.add_trace(
+                    go.Scatter(
+                        x=[gx, proj[0]],
+                        y=[gy, proj[1]],
+                        mode="lines",
+                        line=dict(color="#b0bec5", width=0.9, dash="dot"),
+                        showlegend=False,
+                    )
+                )
+
+          else:
+            theta = np.linspace(0, 2 * np.pi, 100)
+            for frac in [0.33, 0.66, 1.0]:
+              r = e_max * arrow_scale * frac
+              fig_gge.add_trace(
+                  go.Scatter(
+                      x=r * np.cos(theta),
+                      y=r * np.sin(theta),
+                      mode="lines",
+                      line=dict(color="#90a4ae", width=1, dash="dot"),
                       showlegend=False,
                   )
               )
 
-        elif gge_view == "2. Mean vs. Stability (ATC / AEA View)":
-          # Average Environment Coordinate (AEC / AEA)
-          aea = e_sc.mean(axis=0)
-          aea_norm = np.linalg.norm(aea)
-          if aea_norm > 0:
-            aea_unit = aea / aea_norm
-            aea_perp = np.array([-aea_unit[1], aea_unit[0]])
-            span = g_max * 1.15
-            fig_gge.add_trace(
-                go.Scatter(
-                    x=[-aea_unit[0] * span, aea_unit[0] * span],
-                    y=[-aea_unit[1] * span, aea_unit[1] * span],
-                    mode="lines",
-                    line=dict(color="#1f77b4", width=2.5),
-                    name="AEA Axis (Higher Mean →)",
-                )
-            )
-            fig_gge.add_trace(
-                go.Scatter(
-                    x=[-aea_perp[0] * span, aea_perp[0] * span],
-                    y=[-aea_perp[1] * span, aea_perp[1] * span],
-                    mode="lines",
-                    line=dict(color="#d62728", width=2, dash="dash"),
-                    name="Stability Axis",
-                )
-            )
-            # Drop lines from each genotype to AEA
-            for gx, gy in g_sc:
-              proj = np.dot([gx, gy], aea_unit) * aea_unit
-              fig_gge.add_trace(
-                  go.Scatter(
-                      x=[gx, proj[0]],
-                      y=[gy, proj[1]],
-                      mode="lines",
-                      line=dict(color="#aaaaaa", width=0.8, dash="dot"),
-                      showlegend=False,
-                  )
-              )
-
-        else:  # 3. Discriminativeness vs. Representativeness
-          # Concentric circles
-          theta = np.linspace(0, 2 * np.pi, 100)
-          for frac in [0.33, 0.66, 1.0]:
-            r = e_max * arrow_scale * frac
-            fig_gge.add_trace(
-                go.Scatter(
-                    x=r * np.cos(theta),
-                    y=r * np.sin(theta),
-                    mode="lines",
-                    line=dict(color="#cccccc", width=1, dash="dot"),
-                    showlegend=False,
-                )
-            )
-
-        # Plot Genotypes
-        fig_gge.add_trace(
-            go.Scatter(
-                x=g_sc[:, 0],
-                y=g_sc[:, 1],
-                mode="markers+text",
-                text=centered.index.astype(str),
-                textposition="top center",
-                textfont=dict(size=9, color="#1b3a57"),
-                marker=dict(
-                    size=8, color="#1f77b4", line=dict(width=1, color="white")
-                ),
-                name="Genotypes",
-            )
-        )
-
-        # Plot Environment Vectors
-        for i, en in enumerate(centered.columns):
+          # Genotypes
           fig_gge.add_trace(
               go.Scatter(
-                  x=[0, e_sc[i, 0]],
-                  y=[0, e_sc[i, 1]],
-                  mode="lines+text",
-                  text=["", f"<b>{en}</b>"],
+                  x=g_sc[:, 0],
+                  y=g_sc[:, 1],
+                  mode="markers+text",
+                  text=centered.index.astype(str),
                   textposition="top center",
-                  textfont=dict(size=11, color="#c62828"),
-                  line=dict(color="#c62828", width=2),
-                  name=f"Env: {en}",
+                  textfont=dict(size=9, color="#263238"),
+                  marker=dict(
+                      size=8,
+                      color="#455a64",
+                      line=dict(width=1, color="white"),
+                  ),
+                  name="Genotypes",
               )
           )
 
-        fig_gge.update_layout(
-            title=(
-                f"<b>{gge_view}</b> — PC1 ({ve[0]:.1f}%) vs PC2 ({ve[1]:.1f}%)"
-                f" | Total: {total_ve:.1f}%"
-            ),
-            xaxis_title=f"PC1 ({ve[0]:.1f}%)",
-            yaxis_title=f"PC2 ({ve[1]:.1f}%)",
-            plot_bgcolor="white",
-            paper_bgcolor="white",
-            height=620,
-            xaxis=dict(showgrid=True, gridcolor="#eeeeee", zeroline=True),
-            yaxis=dict(
-                showgrid=True,
-                gridcolor="#eeeeee",
-                zeroline=True,
-                scaleanchor="x",
-                scaleratio=1,
-            ),
-            legend=dict(
-                orientation="h",
-                yanchor="bottom",
-                y=1.02,
-                xanchor="right",
-                x=1,
-            ),
-        )
-        st.plotly_chart(fig_gge, use_container_width=True)
+          # DISTINCT COLOR FOR EACH LOCATION
+          for i, en in enumerate(env_names):
+            clr = ENV_PALETTE[i % len(ENV_PALETTE)]
+            fig_gge.add_trace(
+                go.Scatter(
+                    x=[0, e_sc[i, 0]],
+                    y=[0, e_sc[i, 1]],
+                    mode="lines+markers+text",
+                    text=["", f"<b>{en}</b>"],
+                    textposition="top center",
+                    textfont=dict(size=12, color=clr),
+                    line=dict(color=clr, width=2.8),
+                    marker=dict(
+                        size=[0, 12],
+                        symbol=["circle", "diamond"],
+                        color=clr,
+                        line=dict(width=1, color="black"),
+                    ),
+                    name=f"Loc: {en}",
+                )
+            )
+
+          fig_gge.update_layout(
+              title=(
+                  f"<b>{gge_view}</b> — PC1 ({ve[0]:.1f}%) vs PC2"
+                  f" ({ve[1]:.1f}%) | Total: {total_ve:.1f}%"
+              ),
+              xaxis_title=f"PC1 ({ve[0]:.1f}%)",
+              yaxis_title=f"PC2 ({ve[1]:.1f}%)",
+              plot_bgcolor="#fafafa",
+              paper_bgcolor="white",
+              height=640,
+              xaxis=dict(showgrid=True, gridcolor="#e0e0e0", zeroline=True),
+              yaxis=dict(
+                  showgrid=True,
+                  gridcolor="#e0e0e0",
+                  zeroline=True,
+                  scaleanchor="x",
+                  scaleratio=1,
+              ),
+              legend=dict(
+                  orientation="h",
+                  yanchor="bottom",
+                  y=1.02,
+                  xanchor="center",
+                  x=0.5,
+              ),
+          )
+          st.plotly_chart(fig_gge, use_container_width=True)
       else:
         st.info("ℹ️ GGE Biplot requires ≥ 2 environments and ≥ 3 genotypes.")
 
     # ====================================================
-    # TAB 8: ELITE VS BOTTOM CONTRAST & 4-QUADRANT CLASSIFICATION
+    # TAB 8: ELITE VS BOTTOM CONTRAST & 4-QUADRANT
     # ====================================================
     with tab8:
       st.subheader(
@@ -1273,7 +1408,10 @@ if uploaded_file is not None:
           .reset_index()
       )
       q_df["std"] = q_df["std"].fillna(0)
-      med_mean, med_sd = float(q_df["mean"].median()), float(q_df["std"].median())
+      med_mean, med_sd = (
+          float(q_df["mean"].median()),
+          float(q_df["std"].median()),
+      )
 
       def assign_tier(row):
         if row["mean"] >= med_mean and row["std"] <= med_sd:
@@ -1293,9 +1431,9 @@ if uploaded_file is not None:
           hover_name=genotype_col,
           color_discrete_map={
               "Tier 1: Elite & Consistent": "#2e7d32",
-              "Tier 2: Ultra-Consistent": "#1976d2",
-              "Tier 3: High-Mean Specific Adaptation": "#f57c00",
-              "Tier 4: Low Mean / Variable": "#d32f2f",
+              "Tier 2: Ultra-Consistent": "#1565c0",
+              "Tier 3: High-Mean Specific Adaptation": "#ef6c00",
+              "Tier 4: Low Mean / Variable": "#c62828",
           },
           title=f"4-Quadrant Classification — {primary_trait} (Top-Left = Target Elite)",
       )
@@ -1339,6 +1477,7 @@ if uploaded_file is not None:
                 x="PC1",
                 y="PC2",
                 color="Cluster",
+                color_discrete_sequence=ENV_PALETTE,
                 hover_name=genotype_col,
                 title="2D PCA Diversity Clusters",
             ).update_layout(plot_bgcolor="white"),
@@ -1407,6 +1546,7 @@ if uploaded_file is not None:
 ## 3. Recommended Breeding Actions
 * Advance top **Tier 1 (Elite & Consistent)** entries and top **WAASBY / MGIDI** performers into multi-location verification trials.
 * Prioritize high-GCA parents with higher cross representation (`N_Crosses`) and positive `%` yield advantage over the best check.
+* Use the color-coded **Which-Won-Where GGE Biplot** and **Location Correlation Heatmap** to assign winning hybrids to mega-environments and drop redundant test sites.
 """
       st.markdown(report_md)
 
