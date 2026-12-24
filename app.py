@@ -192,14 +192,12 @@ def render_ranking_chart(
 # ==========================================
 def build_colored_dendrogram(feat_df, n_clusters):
   Z = linkage(feat_df.values, method="ward")
-  # Compute dendrogram coordinates without rendering
   dn = scipy_dendrogram(
       Z,
       labels=feat_df.index.astype(str).tolist(),
       no_plot=True,
       color_threshold=0,
   )
-  # Assign exact cluster id to each leaf
   clusters = fcluster(Z, t=n_clusters, criterion="maxclust")
   leaf_cluster_map = {
       str(feat_df.index[i]): int(clusters[i]) for i in range(len(feat_df))
@@ -211,10 +209,8 @@ def build_colored_dendrogram(feat_df, n_clusters):
   leaves = dn["leaves"]
   leaf_labels = [str(feat_df.index[i]) for i in leaves]
 
-  # Map each vertical/horizontal segment to nearest cluster color
   for xs, ys in zip(x_coords, y_coords):
     mid_x = float(np.mean(xs))
-    # Map plot x (5, 15, 25, ...) to closest leaf index
     leaf_idx = int(np.clip(round((mid_x - 5.0) / 10.0), 0, len(leaves) - 1))
     cl_id = leaf_cluster_map[leaf_labels[leaf_idx]]
     clr = ENV_PALETTE[(cl_id - 1) % len(ENV_PALETTE)]
@@ -229,7 +225,6 @@ def build_colored_dendrogram(feat_df, n_clusters):
         )
     )
 
-  # Add dummy legend traces for each cluster
   for c in range(1, n_clusters + 1):
     clr = ENV_PALETTE[(c - 1) % len(ENV_PALETTE)]
     fig.add_trace(
@@ -438,10 +433,13 @@ if uploaded_file is not None:
           ["none", "nan", "na", "null", ""]
       )
       s_clean = (
-          series.astype(str).str.replace(r"\.0$", "", regex=True).str.strip()
+          series.fillna("CHECK_OR_UNKNOWN")
+          .astype(str)
+          .str.replace(r"\.0$", "", regex=True)
+          .str.strip()
       )
-      s_clean[is_null] = "CHECK_OR_UNKNOWN"
-      return s_clean
+      s_clean = s_clean.where(~is_null, "CHECK_OR_UNKNOWN")
+      return s_clean.astype(str)
 
     df[line_col] = clean_id_series(df[line_col])
     df[tester_col] = clean_id_series(df[tester_col])
@@ -449,7 +447,11 @@ if uploaded_file is not None:
     df[rep_col] = clean_id_series(df[rep_col])
 
     if genotype_col_choice == "Auto-generate (Female × Male)":
-      df["Genotype_ID"] = df[line_col] + " × " + df[tester_col]
+      df["Genotype_ID"] = (
+          df[line_col].fillna("UNKNOWN").astype(str)
+          + " × "
+          + df[tester_col].fillna("UNKNOWN").astype(str)
+      )
       genotype_col = "Genotype_ID"
     else:
       genotype_col = genotype_col_choice
@@ -517,24 +519,29 @@ if uploaded_file is not None:
 
     # SINGLE- OR MULTI-LOCATION NORMALIZATION
     st.sidebar.header("📏 Normalization & Location Filter")
-    all_locs = sorted(raw_clean_df[env_col].unique().tolist(), key=str)
+    all_locs = sorted(raw_clean_df[env_col].astype(str).unique().tolist())
     loc_scope = st.sidebar.radio(
         "Location Scope for Analysis:",
         ["Multi-Location (All/Selected)", "Single Location Only"],
     )
     if loc_scope == "Single Location Only":
       selected_locs = [
-          st.sidebar.selectbox("Select Single Location:", all_locs, index=0)
+          str(st.sidebar.selectbox("Select Single Location:", all_locs, index=0))
       ]
     else:
-      selected_locs = st.sidebar.multiselect(
-          "Select Location(s):", all_locs, default=all_locs
-      )
+      selected_locs = [
+          str(x)
+          for x in st.sidebar.multiselect(
+              "Select Location(s):", all_locs, default=all_locs
+          )
+      ]
       if not selected_locs:
         st.warning("⚠️ Select at least one location.")
         st.stop()
 
-    raw_clean_df = raw_clean_df[raw_clean_df[env_col].isin(selected_locs)].copy()
+    raw_clean_df = raw_clean_df[
+        raw_clean_df[env_col].astype(str).isin(selected_locs)
+    ].copy()
 
     norm_mode = st.sidebar.radio(
         "Normalization Method:",
@@ -554,23 +561,28 @@ if uploaded_file is not None:
 
     # Up to 5 Commercial Checks
     all_entries_sorted = sorted(
-        clean_df[genotype_col].unique().tolist(), key=str
+        clean_df[genotype_col].astype(str).unique().tolist()
     )
     auto_checks = [
-        e
+        str(e)
         for e in all_entries_sorted
         if e
         in raw_clean_df[
             (raw_clean_df[line_col] == "CHECK_OR_UNKNOWN")
             | (raw_clean_df[tester_col] == "CHECK_OR_UNKNOWN")
-        ][genotype_col].unique()
+        ][genotype_col]
+        .astype(str)
+        .unique()
     ]
-    selected_checks = st.sidebar.multiselect(
-        "Select Check Hybrid(s) (Up to 5):",
-        all_entries_sorted,
-        default=auto_checks[:5] if auto_checks else [],
-        max_selections=5,
-    )
+    selected_checks = [
+        str(x)
+        for x in st.sidebar.multiselect(
+            "Select Check Hybrid(s) (Up to 5):",
+            all_entries_sorted,
+            default=auto_checks[:5] if auto_checks else [],
+            max_selections=5,
+        )
+    ]
 
     lt_valid_df = clean_df[
         (clean_df[line_col] != "CHECK_OR_UNKNOWN")
@@ -584,6 +596,7 @@ if uploaded_file is not None:
         .reset_index()
     )
     entry_stats.columns = [genotype_col, "Mean", "SD", "Count"]
+    entry_stats[genotype_col] = entry_stats[genotype_col].astype(str)
     entry_stats["SD"] = entry_stats["SD"].fillna(0)
     entry_stats["SE"] = entry_stats["SD"] / np.sqrt(entry_stats["Count"])
 
@@ -678,7 +691,6 @@ if uploaded_file is not None:
           sd_v = float(np.std(vals, ddof=1))
           cv_pct = (sd_v / mean_v * 100) if mean_v != 0 else np.nan
           w_stat, p_val = shapiro(vals[:5000])
-          # Single-location heritability approximation
           l_grp = g.groupby(genotype_col)[primary_trait].agg(["mean", "std"])
           l_vp = float(l_grp["mean"].var()) if len(l_grp) > 1 else 0.0
           l_ve = float((l_grp["std"].fillna(0) ** 2).mean())
@@ -691,7 +703,7 @@ if uploaded_file is not None:
               else ("Good (10–20%)" if cv_pct <= 20 else "High Error (>20%)")
           )
           loc_rows.append({
-              "Location": loc,
+              "Location": str(loc),
               "N": len(vals),
               "Reps": l_r,
               "Mean": round(mean_v, 2),
@@ -711,7 +723,6 @@ if uploaded_file is not None:
       c1, c2 = st.columns(2)
       with c1:
         if not loc_cv_df.empty:
-          # CV% and Heritability Dual-Axis Chart
           fig_cvh = go.Figure()
           fig_cvh.add_trace(
               go.Bar(
@@ -1080,7 +1091,10 @@ if uploaded_file is not None:
             else 0.0
         )
         gca_f["Label"] = gca_f.apply(
-            lambda r: f"{r['GCA_Female']:+.1f} | n={int(r['N_Crosses'])} | {r[f'%_Adv_vs_{best_check_name}']:+.1f}%",
+            lambda r: (
+                f"{r['GCA_Female']:+.1f} | n={int(r['N_Crosses'])} |"
+                f" {r[f'%_Adv_vs_{best_check_name}']:+.1f}%"
+            ),
             axis=1,
         )
         gca_f["Status"] = np.where(
@@ -1103,7 +1117,10 @@ if uploaded_file is not None:
             else 0.0
         )
         gca_m["Label"] = gca_m.apply(
-            lambda r: f"{r['GCA_Male']:+.1f} | n={int(r['N_Crosses'])} | {r[f'%_Adv_vs_{best_check_name}']:+.1f}%",
+            lambda r: (
+                f"{r['GCA_Male']:+.1f} | n={int(r['N_Crosses'])} |"
+                f" {r[f'%_Adv_vs_{best_check_name}']:+.1f}%"
+            ),
             axis=1,
         )
         gca_m["Status"] = np.where(
@@ -1162,7 +1179,7 @@ if uploaded_file is not None:
                   gf_top,
                   "GCA_Female",
                   line_col,
-                  f"Female Line GCA (Label: GCA | n=Crosses | % Adv)",
+                  "Female Line GCA (Label: GCA | n=Crosses | % Adv)",
                   style=global_chart_style,
                   color_col="Status",
                   color_seq=["#2e7d32", "#c62828"],
@@ -1181,7 +1198,7 @@ if uploaded_file is not None:
                   gm_top,
                   "GCA_Male",
                   tester_col,
-                  f"Male Tester GCA (Label: GCA | n=Crosses | % Adv)",
+                  "Male Tester GCA (Label: GCA | n=Crosses | % Adv)",
                   style=global_chart_style,
                   color_col="Status",
                   color_seq=["#1565c0", "#ef6c00"],
@@ -1264,7 +1281,7 @@ if uploaded_file is not None:
                     else ("Trend (p<0.15)" if pval < 0.15 else "Non-Sig")
                 )
                 eff_rows.append({
-                    "Marker": m,
+                    "Marker": str(m),
                     "Delta_Effect": delta,
                     "p_value": pval,
                     "Significance": sig,
@@ -1346,10 +1363,16 @@ if uploaded_file is not None:
         gca_fd = lt_valid_df.groupby(line_col)[pred_dff_col].mean() - mu_d
         gca_md = lt_valid_df.groupby(tester_col)[pred_dff_col].mean() - mu_d
 
-        tested_pairs = set(zip(lt_valid_df[line_col], lt_valid_df[tester_col]))
+        tested_pairs = set(
+            zip(
+                lt_valid_df[line_col].astype(str),
+                lt_valid_df[tester_col].astype(str),
+            )
+        )
         plan_rows = []
         for l_id in gca_fy.index:
           for t_id in gca_my.index:
+            l_str, t_str = str(l_id), str(t_id)
             pred_y = mu_y + float(gca_fy[l_id]) + float(gca_my[t_id])
             pred_d = mu_d + float(gca_fd[l_id]) + float(gca_md[t_id])
             adv_pct = (
@@ -1358,10 +1381,10 @@ if uploaded_file is not None:
                 else 0.0
             )
             plan_rows.append({
-                "Proposed_Cross": f"{l_id} × {t_id}",
-                line_col: l_id,
-                tester_col: t_id,
-                "Status": "Tested" if (l_id, t_id) in tested_pairs else "New / Untested",
+                "Proposed_Cross": f"{l_str} × {t_str}",
+                line_col: l_str,
+                tester_col: t_str,
+                "Status": "Tested" if (l_str, t_str) in tested_pairs else "New / Untested",
                 f"Pred_{pred_yield_col}": round(pred_y, 2),
                 f"Pred_{pred_dff_col}": round(pred_d, 1),
                 f"%_Adv_vs_{best_check_name}": round(adv_pct, 2),
@@ -1412,7 +1435,9 @@ if uploaded_file is not None:
             .head(top_n_gge)[genotype_col]
             .tolist()
         )
-        mat = gxe_piv.loc[gxe_piv.index.isin(top_names)].fillna(gxe_piv.mean())
+        mat = gxe_piv.loc[gxe_piv.index.astype(str).isin(top_names)].fillna(
+            gxe_piv.mean()
+        )
         centered = mat - mat.mean(axis=0)
         pca_gge = PCA(n_components=2)
         g_sc = pca_gge.fit_transform(centered.values)
@@ -1804,9 +1829,7 @@ if uploaded_file is not None:
             genotype_col: feat_df.index.astype(str),
             "PC1": coords[:, 0],
             "PC2": coords[:, 1] if coords.shape[1] > 1 else 0,
-            "Cluster": [
-                f"Cluster {cl_map[str(g)]}" for g in feat_df.index
-            ],
+            "Cluster": [f"Cluster {cl_map[str(g)]}" for g in feat_df.index],
         }).sort_values("Cluster")
 
         st.plotly_chart(fig_dend, use_container_width=True)
@@ -1847,16 +1870,23 @@ if uploaded_file is not None:
     # ====================================================
     with tab12:
       st.subheader("📄 Complete Predictive Breeding Executive Report")
-      top_entry_name = entry_stats.sort_values("Mean", ascending=False).iloc[0][
-          genotype_col
-      ]
-      top_entry_val = entry_stats.sort_values("Mean", ascending=False).iloc[0][
-          "Mean"
-      ]
+      top_entry_name = str(
+          entry_stats.sort_values("Mean", ascending=False).iloc[0][genotype_col]
+      )
+      top_entry_val = float(
+          entry_stats.sort_values("Mean", ascending=False).iloc[0]["Mean"]
+      )
+      sheet_info = f"(Sheet: `{selected_sheet}`)" if selected_sheet else ""
+      checks_str = (
+          ", ".join([str(c) for c in selected_checks])
+          if selected_checks
+          else "None selected"
+      )
+      locs_str = ", ".join([str(l) for l in selected_locs])
 
       report_md = f"""# Predictive Breeding & Trial Analysis Report
-**Dataset:** `{uploaded_file.name}` {f"(Sheet: `{selected_sheet}`)" if selected_sheet else ""}
-**Locations:** {", ".join(selected_locs)} | **Normalization:** `{norm_mode}`
+**Dataset:** `{uploaded_file.name}` {sheet_info}
+**Locations:** {locs_str} | **Normalization:** `{norm_mode}`
 **Primary Trait:** `{primary_trait}` | **Replications Used (r):** `{n_reps_used}`
 
 ---
@@ -1871,7 +1901,7 @@ if uploaded_file is not None:
 
 ## 2. Top Performing Entry & Multi-Check Comparison
 * **Top Overall Entry:** **{top_entry_name}** (Mean: **{top_entry_val:.2f}**)
-* **Selected Checks ({len(selected_checks)}):** {", ".join(selected_checks) if selected_checks else "None selected"}
+* **Selected Checks ({len(selected_checks)}):** {checks_str}
 * **Best Check Benchmark:** **{best_check_name}** ({best_check_val:.2f})
 """
       st.markdown(report_md)
