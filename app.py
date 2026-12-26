@@ -23,6 +23,15 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+HD_PLOT_CONFIG = {
+    "toImageButtonOptions": {
+        "format": "png",
+        "filename": "breeding_analysis_chart",
+        "scale": 3,
+    },
+    "displaylogo": False,
+}
+
 st.markdown(
     """
     <style>
@@ -63,7 +72,7 @@ st.markdown(
     </style>
     <div class="hero-banner">
         <h1>🌾 Enterprise Predictive Breeding &amp; Trial Analysis Portal</h1>
-        <p>Full G×E Heritability (H²) • Check-Based CV% (1-Rep Safe) • Log10 / Sqrt Transformations • Scale-Mismatch Guardrail • Synced 12-Tab Analysis</p>
+        <p>Non-Overlapping HD Charts (3× PNG Export) • Full G×E H² • Check-Based CV% • Log10 / Sqrt Transformations • Synced 12-Tab Analysis</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -86,47 +95,71 @@ ENV_PALETTE = [
 
 
 # ==========================================
-# GLOBAL HIGH-VISIBILITY CHART STYLING
+# GLOBAL NON-OVERLAPPING CHART STYLING
 # ==========================================
 def apply_pro_style(
-    fig, title=None, height=500, left_margin=75, right_margin=45, top_margin=82
+    fig,
+    title=None,
+    height=520,
+    left_margin=85,
+    right_margin=55,
+    top_margin=88,
+    bottom_margin=95,
+    legend_bottom=False,
 ):
+  legend_cfg = dict(
+      font=dict(size=12, color="#0f172a"),
+      bgcolor="rgba(255,255,255,0.95)",
+      bordercolor="#cbd5e1",
+      borderwidth=1,
+  )
+  if legend_bottom:
+    legend_cfg.update(
+        orientation="h",
+        yanchor="top",
+        y=-0.22,
+        xanchor="center",
+        x=0.5,
+    )
+    bottom_margin = max(bottom_margin, 115)
+
   fig.update_layout(
       title=dict(
           text=f"<b>{title}</b>" if title else None,
           font=dict(size=15, color="#0f172a"),
-          x=0.02,
-          y=0.97,
+          x=0.01,
+          y=0.96,
+          xanchor="left",
+          yanchor="top",
       )
       if title
       else None,
       plot_bgcolor="#ffffff",
       paper_bgcolor="#ffffff",
-      font=dict(family="Arial, sans-serif", size=13, color="#1e293b"),
+      font=dict(family="Arial, sans-serif", size=12, color="#1e293b"),
       height=height,
-      margin=dict(l=left_margin, r=right_margin, t=top_margin, b=68),
+      margin=dict(l=left_margin, r=right_margin, t=top_margin, b=bottom_margin),
       xaxis=dict(
           showgrid=True,
           gridcolor="#e2e8f0",
           zeroline=True,
           zerolinecolor="#64748b",
+          automargin=True,
           title_font=dict(size=13, color="#0f172a"),
-          tickfont=dict(size=12, color="#0f172a"),
+          tickfont=dict(size=11, color="#0f172a"),
       ),
       yaxis=dict(
           showgrid=True,
           gridcolor="#e2e8f0",
           zeroline=True,
           zerolinecolor="#64748b",
+          automargin=True,
           title_font=dict(size=13, color="#0f172a"),
-          tickfont=dict(size=12, color="#0f172a"),
+          tickfont=dict(size=11, color="#0f172a"),
       ),
-      legend=dict(
-          font=dict(size=12, color="#0f172a"),
-          bgcolor="rgba(255,255,255,0.92)",
-          bordercolor="#cbd5e1",
-          borderwidth=1,
-      ),
+      legend=legend_cfg,
+      uniformtext_minsize=9,
+      uniformtext_mode="hide",
   )
   return fig
 
@@ -153,13 +186,18 @@ def render_ranking_chart(
     text_col=None,
     text_fmt=".1f",
     ascending=False,
-    left_margin=160,
-    min_height=480,
+    left_margin=175,
+    min_height=500,
 ):
   d = df_in.copy()
   d[y_col] = d[y_col].astype(str)
   text_data = d[text_col] if text_col and text_col in d.columns else None
-  dyn_height = max(min_height, min(1200, len(d) * 32 + 120))
+  dyn_height = max(min_height, min(1400, len(d) * 34 + 150))
+
+  vals = d[x_col].dropna().values
+  x_min = float(min(0, vals.min())) if len(vals) else 0
+  x_max = float(max(0, vals.max())) if len(vals) else 1
+  pad = (x_max - x_min) * 0.28 if x_max > x_min else 1.0
 
   if style == "Vertical Bar":
     fig = px.bar(
@@ -174,29 +212,38 @@ def render_ranking_chart(
     )
     fig.update_traces(
         textposition="outside",
-        textfont=dict(size=12, color="#0f172a"),
+        textfont=dict(size=11, color="#0f172a"),
         cliponaxis=False,
     )
-    apply_pro_style(fig, title=title, height=max(520, min_height), left_margin=80)
+    apply_pro_style(
+        fig,
+        title=title,
+        height=max(560, min_height),
+        left_margin=85,
+        right_margin=60,
+        bottom_margin=120,
+        legend_bottom=True if color_col else False,
+    )
     fig.update_layout(
         xaxis={
-            "categoryorder": "total ascending"
-            if ascending
-            else "total descending",
+            "categoryorder": (
+                "total ascending" if ascending else "total descending"
+            ),
             "tickangle": -45,
-        }
+        },
+        yaxis={"range": [x_min - pad * 0.2, x_max + pad]},
     )
   elif style == "Lollipop / Dot Plot":
     fig = go.Figure()
-    vals = d[x_col].values
+    c_vals = d[x_col].values
     cats = d[y_col].values
     lbls = (
         text_data.values
         if text_data is not None
-        else [f"{v:{text_fmt}}" for v in vals]
+        else [f"{v:{text_fmt}}" for v in c_vals]
     )
     base_color = color_seq[0] if color_seq else "#1565C0"
-    for cat, val in zip(cats, vals):
+    for cat, val in zip(cats, c_vals):
       fig.add_trace(
           go.Scatter(
               x=[0, val],
@@ -209,14 +256,14 @@ def render_ranking_chart(
       )
     fig.add_trace(
         go.Scatter(
-            x=vals,
+            x=c_vals,
             y=cats,
             mode="markers+text",
             text=lbls,
             textposition="middle right",
-            textfont=dict(size=12, color="#0f172a"),
+            textfont=dict(size=11, color="#0f172a"),
             marker=dict(
-                size=13, color=base_color, line=dict(width=1.5, color="white")
+                size=12, color=base_color, line=dict(width=1.5, color="white")
             ),
             name=x_col,
         )
@@ -226,15 +273,17 @@ def render_ranking_chart(
         title=title,
         height=dyn_height,
         left_margin=left_margin,
-        right_margin=130,
+        right_margin=160,
+        legend_bottom=True,
     )
     fig.update_layout(
         xaxis_title=x_col,
         yaxis_title=y_col,
+        xaxis={"range": [x_min - pad * 0.2, x_max + pad]},
         yaxis={
-            "categoryorder": "total ascending"
-            if ascending
-            else "total descending"
+            "categoryorder": (
+                "total ascending" if ascending else "total descending"
+            )
         },
     )
   else:
@@ -251,7 +300,7 @@ def render_ranking_chart(
     )
     fig.update_traces(
         textposition="outside",
-        textfont=dict(size=12, color="#0f172a"),
+        textfont=dict(size=11, color="#0f172a"),
         cliponaxis=False,
     )
     apply_pro_style(
@@ -259,14 +308,16 @@ def render_ranking_chart(
         title=title,
         height=dyn_height,
         left_margin=left_margin,
-        right_margin=135,
+        right_margin=165,
+        legend_bottom=True if color_col else False,
     )
     fig.update_layout(
+        xaxis={"range": [x_min - (pad * 0.55 if x_min < 0 else 0), x_max + pad]},
         yaxis={
-            "categoryorder": "total ascending"
-            if ascending
-            else "total descending"
-        }
+            "categoryorder": (
+                "total ascending" if ascending else "total descending"
+            )
+        },
     )
   return fig
 
@@ -646,7 +697,6 @@ if uploaded_file is not None:
     n_envs = max(1, clean_df[env_col].nunique())
     grand_mean = float(clean_df[primary_trait].mean())
 
-    # Estimate pure plot error (σ²E): use replicated checks if r=1 & checks repeat
     chk_error_vars = []
     if selected_checks:
       chk_sub = clean_df[clean_df[genotype_col].isin(selected_checks)]
@@ -669,7 +719,6 @@ if uploaded_file is not None:
         var_e_plot = float((entry_stats["SD"] ** 2).mean())
         error_source = "Between-Env SD (Unreplicated Fallback)"
 
-    # Separate G×E variance (σ²GE) when ≥ 2 environments
     if n_envs >= 2:
       ge_piv = clean_df.pivot_table(
           index=genotype_col,
@@ -741,7 +790,6 @@ if uploaded_file is not None:
         best_check_val = float(chk_df["Mean"].max())
         best_check_name = str(chk_df.loc[chk_df["Mean"].idxmax(), genotype_col])
 
-    # Mode Banner
     sheet_label = f" | Sheet: **{selected_sheet}**" if selected_sheet else ""
     short_norm = (
         norm_mode.replace(" (Lowers CV%)", "")
@@ -749,24 +797,23 @@ if uploaded_file is not None:
         else "Raw"
     )
     norm_summary = (
-        f"{short_norm} on {len(locs_to_normalize)}/{len(chosen_locs)} loc(s)"
+        f"{short_norm} ({len(locs_to_normalize)}/{len(chosen_locs)} loc)"
         if norm_mode != "Raw Data (Original)" and locs_to_normalize
-        else "Raw Data (Original)"
+        else "Raw Data"
     )
     if has_genotypic_data:
       st.success(
           f"🧬 **GENOMIC + PHENOTYPIC MODE**{sheet_label} | Markers:"
           f" **{len(marker_cols)}** | Locations: **{len(chosen_locs)}** |"
-          f" Error Source: **{error_source}** | Active Data: **{norm_summary}**"
+          f" Error Source: **{error_source}** | Active: **{norm_summary}**"
       )
     else:
       st.info(
           f"📊 **PHENOTYPIC-ONLY MODE**{sheet_label} | Locations:"
           f" **{len(chosen_locs)}** | Error Source: **{error_source}** |"
-          f" Active Data: **{norm_summary}**"
+          f" Active: **{norm_summary}**"
       )
 
-    # Top KPI Metrics (Active Data)
     m1, m2, m3, m4, m5, m6 = st.columns(6)
     m1.metric("Observations", len(clean_df))
     m2.metric("Entries", clean_df[genotype_col].nunique())
@@ -775,7 +822,6 @@ if uploaded_file is not None:
     m5.metric("Full G×E H²", f"{h2_broad:.3f}")
     m6.metric("GAM% (i=5%)", f"{gam_pct:.1f}%")
 
-    # Navigation Tabs (12 Total)
     (
         tab1,
         tab2,
@@ -846,17 +892,17 @@ if uploaded_file is not None:
           data_status = short_norm if is_norm_loc else "Raw (Fixed)"
           cv_pct = (sd_v / abs(mean_v) * 100.0) if abs(mean_v) > 1e-6 else np.nan
 
-          # Check-based CV% for 1-rep / augmented designs
           chk_loc_vars = []
           if selected_checks:
             c_loc = g[g[genotype_col].isin(selected_checks)]
             for _, cg in c_loc.groupby(genotype_col):
               if len(cg) >= 2:
                 chk_loc_vars.append(float(cg[primary_trait].var(ddof=1)))
-          if chk_loc_vars and abs(mean_v) > 1e-6:
-            check_cv_pct = np.sqrt(np.mean(chk_loc_vars)) / abs(mean_v) * 100.0
-          else:
-            check_cv_pct = np.nan
+          check_cv_pct = (
+              np.sqrt(np.mean(chk_loc_vars)) / abs(mean_v) * 100.0
+              if chk_loc_vars and abs(mean_v) > 1e-6
+              else np.nan
+          )
 
           w_stat, p_val = shapiro(vals[:5000])
           es_l = g.groupby(genotype_col)[primary_trait].agg(["mean", "std"])
@@ -906,6 +952,7 @@ if uploaded_file is not None:
       cv1, cv2 = st.columns(2)
       with cv1:
         if not loc_cv_df.empty and loc_cv_df["Active_CV%"].notna().any():
+          max_cv = float(loc_cv_df["Active_CV%"].max())
           fig_cv_only = px.bar(
               loc_cv_df.dropna(subset=["Active_CV%"]),
               x="Location",
@@ -925,20 +972,25 @@ if uploaded_file is not None:
               line_dash="dash",
               line_color="#2e7d32",
               annotation_text="10% Excellent",
+              annotation_position="top left",
           )
           fig_cv_only.add_hline(
               y=20,
               line_dash="dash",
               line_color="#c62828",
               annotation_text="20% Limit",
+              annotation_position="top left",
           )
           apply_pro_style(
               fig_cv_only,
-              title=f"Individual Location CV% ({norm_summary})",
-              height=490,
-              top_margin=85,
+              title=f"Individual Location CV% — {norm_summary}",
+              height=500,
+              legend_bottom=True,
           )
-          st.plotly_chart(fig_cv_only, use_container_width=True)
+          fig_cv_only.update_layout(yaxis=dict(range=[0, max(25, max_cv * 1.28)]))
+          st.plotly_chart(
+              fig_cv_only, use_container_width=True, config=HD_PLOT_CONFIG
+          )
         else:
           st.info(
               "CV% is undefined for Z-Score normalized locations because mean = 0."
@@ -948,6 +1000,7 @@ if uploaded_file is not None:
         if not loc_cv_df.empty:
           fig_cv_h2 = go.Figure()
           if loc_cv_df["Active_CV%"].notna().any():
+            max_cv = float(loc_cv_df["Active_CV%"].max())
             fig_cv_h2.add_trace(
                 go.Bar(
                     x=loc_cv_df["Location"],
@@ -958,6 +1011,8 @@ if uploaded_file is not None:
                     textposition="outside",
                 )
             )
+          else:
+            max_cv = 20.0
           fig_cv_h2.add_trace(
               go.Scatter(
                   x=loc_cv_df["Location"],
@@ -973,27 +1028,23 @@ if uploaded_file is not None:
           )
           apply_pro_style(
               fig_cv_h2,
-              title=f"CV% vs. Heritability (H²) ({norm_summary})",
-              height=490,
-              top_margin=95,
+              title=f"CV% vs. Heritability (H²) — {norm_summary}",
+              height=500,
+              right_margin=75,
+              legend_bottom=True,
           )
           fig_cv_h2.update_layout(
-              yaxis=dict(title="CV (%)"),
+              yaxis=dict(title="CV (%)", range=[0, max(25, max_cv * 1.32)]),
               yaxis2=dict(
                   title="Heritability (H²)",
                   overlaying="y",
                   side="right",
-                  range=[0, 1.18],
-              ),
-              legend=dict(
-                  orientation="h",
-                  yanchor="bottom",
-                  y=1.01,
-                  xanchor="center",
-                  x=0.5,
+                  range=[0, 1.25],
               ),
           )
-          st.plotly_chart(fig_cv_h2, use_container_width=True)
+          st.plotly_chart(
+              fig_cv_h2, use_container_width=True, config=HD_PLOT_CONFIG
+          )
 
       c3, c4 = st.columns(2)
       with c3:
@@ -1018,7 +1069,10 @@ if uploaded_file is not None:
               points="outliers",
           )
           apply_pro_style(
-              fig_d, title=f"Box Plot by Location ({norm_summary})", height=480
+              fig_d,
+              title=f"Box Plot by Location — {norm_summary}",
+              height=490,
+              legend_bottom=True,
           )
         elif dist_view == "Violin Plot":
           fig_d = px.violin(
@@ -1032,8 +1086,9 @@ if uploaded_file is not None:
           )
           apply_pro_style(
               fig_d,
-              title=f"Violin Plot by Location ({norm_summary})",
-              height=480,
+              title=f"Violin Plot by Location — {norm_summary}",
+              height=490,
+              legend_bottom=True,
           )
         elif dist_view == "Histogram + Box":
           fig_d = px.histogram(
@@ -1044,7 +1099,7 @@ if uploaded_file is not None:
               color_discrete_sequence=["#00897b"],
           )
           apply_pro_style(
-              fig_d, title=f"Histogram & Boxplot ({norm_summary})", height=480
+              fig_d, title=f"Histogram & Boxplot — {norm_summary}", height=490
           )
         elif dist_view == "ECDF Cumulative":
           fig_d = px.ecdf(
@@ -1055,8 +1110,9 @@ if uploaded_file is not None:
           )
           apply_pro_style(
               fig_d,
-              title=f"ECDF Cumulative Distribution ({norm_summary})",
-              height=480,
+              title=f"ECDF Cumulative Distribution — {norm_summary}",
+              height=490,
+              legend_bottom=True,
           )
         else:
           vals_all = clean_df[primary_trait].dropna().values
@@ -1086,7 +1142,8 @@ if uploaded_file is not None:
             apply_pro_style(
                 fig_d,
                 title=f"Normal Q-Q Plot ({norm_summary}) — R = {r_qq:.3f}",
-                height=480,
+                height=490,
+                legend_bottom=True,
             )
             fig_d.update_layout(
                 xaxis_title="Theoretical Quantiles",
@@ -1095,9 +1152,9 @@ if uploaded_file is not None:
           else:
             fig_d = go.Figure()
             apply_pro_style(
-                fig_d, title="Insufficient variance for Q-Q Plot", height=480
+                fig_d, title="Insufficient variance for Q-Q Plot", height=490
             )
-        st.plotly_chart(fig_d, use_container_width=True)
+        st.plotly_chart(fig_d, use_container_width=True, config=HD_PLOT_CONFIG)
 
       with c4:
         if len(trait_cols) >= 2:
@@ -1112,9 +1169,13 @@ if uploaded_file is not None:
           apply_pro_style(
               fig_corr,
               title="Trait Correlation Matrix Heatmap (Pearson r)",
-              height=480,
+              height=490,
+              left_margin=100,
+              bottom_margin=100,
           )
-          st.plotly_chart(fig_corr, use_container_width=True)
+          st.plotly_chart(
+              fig_corr, use_container_width=True, config=HD_PLOT_CONFIG
+          )
         else:
           st.info("Select ≥ 2 traits in the sidebar to view Trait Correlations.")
 
@@ -1182,14 +1243,19 @@ if uploaded_file is not None:
               barmode="group",
               text_auto=".1f",
           )
+          fig_mc.update_traces(textposition="outside", cliponaxis=False)
           fig_mc.add_hline(y=0, line_dash="dash", line_color="black")
           apply_pro_style(
               fig_mc,
               title=f"Top {top_n_chk} Entries: % Advantage Across {len(selected_checks)} Checks",
-              height=540,
+              height=560,
+              bottom_margin=130,
+              legend_bottom=True,
           )
           fig_mc.update_layout(xaxis={"tickangle": -45})
-          st.plotly_chart(fig_mc, use_container_width=True)
+          st.plotly_chart(
+              fig_mc, use_container_width=True, config=HD_PLOT_CONFIG
+          )
         else:
           st.info("👈 Select 1 to 5 Check Hybrid(s) in the sidebar.")
       elif t2_view == "Top Entries Box Plot":
@@ -1202,10 +1268,13 @@ if uploaded_file is not None:
             color_discrete_sequence=ENV_PALETTE,
         )
         apply_pro_style(
-            fig_tb, title=f"Top {top_n_chk} Entries — Box Plot", height=540
+            fig_tb,
+            title=f"Top {top_n_chk} Entries — Box Plot",
+            height=560,
+            bottom_margin=130,
         )
         fig_tb.update_layout(xaxis={"tickangle": -45}, showlegend=False)
-        st.plotly_chart(fig_tb, use_container_width=True)
+        st.plotly_chart(fig_tb, use_container_width=True, config=HD_PLOT_CONFIG)
       else:
         sub_raw = clean_df[clean_df[genotype_col].isin(top_sub[genotype_col])]
         fig_tv = px.violin(
@@ -1217,10 +1286,13 @@ if uploaded_file is not None:
             box=True,
         )
         apply_pro_style(
-            fig_tv, title=f"Top {top_n_chk} Entries — Violin Plot", height=540
+            fig_tv,
+            title=f"Top {top_n_chk} Entries — Violin Plot",
+            height=560,
+            bottom_margin=130,
         )
         fig_tv.update_layout(xaxis={"tickangle": -45}, showlegend=False)
-        st.plotly_chart(fig_tv, use_container_width=True)
+        st.plotly_chart(fig_tv, use_container_width=True, config=HD_PLOT_CONFIG)
 
       st.dataframe(top_sub, use_container_width=True)
 
@@ -1293,6 +1365,7 @@ if uploaded_file is not None:
                   ascending=True,
               ),
               use_container_width=True,
+              config=HD_PLOT_CONFIG,
           )
         with wc2:
           fig_ws = px.scatter(
@@ -1310,9 +1383,11 @@ if uploaded_file is not None:
           apply_pro_style(
               fig_ws,
               title="WAASB vs. Mean Performance (Top-Left = Ideal)",
-              height=520,
+              height=540,
           )
-          st.plotly_chart(fig_ws, use_container_width=True)
+          st.plotly_chart(
+              fig_ws, use_container_width=True, config=HD_PLOT_CONFIG
+          )
         st.dataframe(waasby_df.head(top_n_wb), use_container_width=True)
       else:
         st.info("ℹ️ WAASBY requires ≥ 2 environments and ≥ 3 genotypes.")
@@ -1377,6 +1452,7 @@ if uploaded_file is not None:
                   ascending=False,
               ),
               use_container_width=True,
+              config=HD_PLOT_CONFIG,
           )
         with mc2:
           top_rad = mgidi_df.head(min(8, top_n_mg))[genotype_col].tolist()
@@ -1393,21 +1469,35 @@ if uploaded_file is not None:
             )
           fig_rad.update_layout(
               polar=dict(radialaxis=dict(visible=True, range=[0, 100])),
-              title=f"<b>Top {len(top_rad)} MGIDI Ideotype Radar</b>",
-              height=520,
+              title=dict(
+                  text=f"<b>Top {len(top_rad)} MGIDI Ideotype Radar</b>",
+                  x=0.02,
+                  y=0.96,
+              ),
+              height=540,
+              margin=dict(l=70, r=70, t=90, b=115),
+              legend=dict(
+                  orientation="h",
+                  yanchor="top",
+                  y=-0.15,
+                  xanchor="center",
+                  x=0.5,
+              ),
               font=dict(size=12, color="#0f172a"),
           )
-          st.plotly_chart(fig_rad, use_container_width=True)
+          st.plotly_chart(
+              fig_rad, use_container_width=True, config=HD_PLOT_CONFIG
+          )
         st.dataframe(mgidi_df.head(top_n_mg), use_container_width=True)
       else:
         st.info("Select ≥ 2 traits in the sidebar to compute MGIDI.")
 
     # ====================================================
-    # TAB 5: GCA / SCA (ENLARGED, HIGH-CLARITY LABELS)
+    # TAB 5: GCA / SCA (ENLARGED, ZERO-CLIPPING LABELS)
     # ====================================================
     with tab5:
       st.subheader(
-          f"🧬 Parental GCA/SCA — Enlarged High-Clarity Charts (vs"
+          f"🧬 Parental GCA/SCA — Non-Overlapping High-Clarity Charts (vs"
           f" {best_check_name})"
       )
       if lt_valid_df.empty:
@@ -1518,10 +1608,11 @@ if uploaded_file is not None:
                 color_seq=["#2e7d32", "#c62828"],
                 text_col="Bar_Label",
                 ascending=True,
-                left_margin=190,
+                left_margin=195,
                 min_height=560,
             ),
             use_container_width=True,
+            config=HD_PLOT_CONFIG,
         )
         st.dataframe(gf_top.drop(columns=["Bar_Label"]), use_container_width=True)
 
@@ -1537,10 +1628,11 @@ if uploaded_file is not None:
                 color_seq=["#1565c0", "#ef6c00"],
                 text_col="Bar_Label",
                 ascending=True,
-                left_margin=190,
-                min_height=480,
+                left_margin=195,
+                min_height=500,
             ),
             use_container_width=True,
+            config=HD_PLOT_CONFIG,
         )
         st.dataframe(gm_top.drop(columns=["Bar_Label"]), use_container_width=True)
 
@@ -1559,10 +1651,11 @@ if uploaded_file is not None:
         apply_pro_style(
             fig_sca,
             title=f"SCA Heatmap (Top {top_n_gca} Lines × Testers | {norm_summary})",
-            height=max(520, top_n_gca * 28),
-            left_margin=170,
+            height=max(540, top_n_gca * 32),
+            left_margin=185,
+            bottom_margin=110,
         )
-        st.plotly_chart(fig_sca, use_container_width=True)
+        st.plotly_chart(fig_sca, use_container_width=True, config=HD_PLOT_CONFIG)
 
     # ====================================================
     # TAB 6: PREDICTIVE CROSSING PLAN (100% ACTIVE clean_df!)
@@ -1685,10 +1778,11 @@ if uploaded_file is not None:
                   color_col="Status",
                   color_seq=["#2e7d32", "#1565c0"],
                   ascending=True,
-                  left_margin=190,
+                  left_margin=205,
                   min_height=540,
               ),
               use_container_width=True,
+              config=HD_PLOT_CONFIG,
           )
         with pc2:
           if has_dff and f"Predicted_{cp_dff_col}" in show_plan.columns:
@@ -1707,8 +1801,11 @@ if uploaded_file is not None:
                 fig_cp,
                 title=f"Predicted {cp_yield_col} vs. Predicted {cp_dff_col}",
                 height=540,
+                legend_bottom=True,
             )
-            st.plotly_chart(fig_cp, use_container_width=True)
+            st.plotly_chart(
+                fig_cp, use_container_width=True, config=HD_PLOT_CONFIG
+            )
         st.dataframe(show_plan, use_container_width=True)
 
     # ====================================================
@@ -1753,9 +1850,11 @@ if uploaded_file is not None:
                 color_discrete_sequence=["#7b1fa2"],
             )
             apply_pro_style(
-                fig_gebv, title="Observed vs. Cross-Validated GEBV", height=480
+                fig_gebv, title="Observed vs. Cross-Validated GEBV", height=490
             )
-            st.plotly_chart(fig_gebv, use_container_width=True)
+            st.plotly_chart(
+                fig_gebv, use_container_width=True, config=HD_PLOT_CONFIG
+            )
           with gc2:
             eff_rows = []
             for m in marker_cols:
@@ -1795,10 +1894,13 @@ if uploaded_file is not None:
               apply_pro_style(
                   fig_eff,
                   title="Single-Locus Effect (Carriers minus Absent, Δ Score)",
-                  height=480,
-                  left_margin=130,
+                  height=490,
+                  left_margin=140,
+                  legend_bottom=True,
               )
-              st.plotly_chart(fig_eff, use_container_width=True)
+              st.plotly_chart(
+                  fig_eff, use_container_width=True, config=HD_PLOT_CONFIG
+              )
           m_piv = clean_df.groupby(genotype_col)[marker_cols].mean().head(
               top_n_gen
           )
@@ -1808,10 +1910,13 @@ if uploaded_file is not None:
           apply_pro_style(
               fig_mp,
               title=f"Marker Dosage Profile (Top {top_n_gen} Entries)",
-              height=520,
-              left_margin=160,
+              height=540,
+              left_margin=175,
+              bottom_margin=110,
           )
-          st.plotly_chart(fig_mp, use_container_width=True)
+          st.plotly_chart(
+              fig_mp, use_container_width=True, config=HD_PLOT_CONFIG
+          )
       else:
         st.info(
             "📊 No molecular marker columns (`M_*`, `SNP_*`) detected — upload"
@@ -1820,6 +1925,7 @@ if uploaded_file is not None:
 
     # ====================================================
     # TAB 8: COLOR-CODED GGE, AMMI-1 & REACTION NORMS
+    # (WITH SMART LABEL TOGGLE FOR ZERO OVERLAPS)
     # ====================================================
     with tab8:
       st.subheader(
@@ -1832,9 +1938,18 @@ if uploaded_file is not None:
           aggfunc="mean",
       )
       if gxe_piv.shape[1] >= 2 and gxe_piv.shape[0] >= 3:
-        top_n_gge = st.slider(
-            "Select Top N Entries (Tab 8):", 5, 60, 25, step=5, key="slider_t8_g"
-        )
+        g_ctrl1, g_ctrl2 = st.columns([2, 1])
+        with g_ctrl1:
+          top_n_gge = st.slider(
+              "Select Top N Entries (Tab 8):", 5, 60, 20, step=5, key="slider_t8_g"
+          )
+        with g_ctrl2:
+          show_geno_labels = st.checkbox(
+              "Show Genotype Text Labels on Biplot",
+              value=(top_n_gge <= 20),
+              help="Uncheck when displaying 25+ entries so labels never overlap (full names still appear on hover).",
+          )
+
         top_names = (
             entry_stats.sort_values("Mean", ascending=False)
             .head(top_n_gge)[genotype_col]
@@ -1877,9 +1992,15 @@ if uploaded_file is not None:
                 zmax=1,
             )
             apply_pro_style(
-                fig_lc, title="Inter-Location Correlation Heatmap (r)", height=520
+                fig_lc,
+                title="Inter-Location Correlation Heatmap (r)",
+                height=540,
+                left_margin=95,
+                bottom_margin=95,
             )
-            st.plotly_chart(fig_lc, use_container_width=True)
+            st.plotly_chart(
+                fig_lc, use_container_width=True, config=HD_PLOT_CONFIG
+            )
           with ac2:
             g_mean = mat.mean(axis=1)
             e_mean = mat.mean(axis=0)
@@ -1900,11 +2021,12 @@ if uploaded_file is not None:
                 go.Scatter(
                     x=g_mean.values,
                     y=g_ipca1,
-                    mode="markers+text",
-                    text=mat.index.astype(str),
+                    mode="markers+text" if show_geno_labels else "markers",
+                    text=mat.index.astype(str) if show_geno_labels else None,
+                    hovertext=mat.index.astype(str),
                     textposition="top center",
                     textfont=dict(size=9),
-                    marker=dict(size=8, color="#37474f"),
+                    marker=dict(size=9, color="#37474f"),
                     name="Genotypes",
                 )
             )
@@ -1928,12 +2050,17 @@ if uploaded_file is not None:
                   )
               )
             apply_pro_style(
-                fig_ammi, title=f"AMMI-1 Biplot (Top {top_n_gge})", height=520
+                fig_ammi,
+                title=f"AMMI-1 Biplot (Top {top_n_gge})",
+                height=540,
+                legend_bottom=True,
             )
             fig_ammi.update_layout(
                 xaxis_title=f"Mean {primary_trait}", yaxis_title="IPCA1 Score"
             )
-            st.plotly_chart(fig_ammi, use_container_width=True)
+            st.plotly_chart(
+                fig_ammi, use_container_width=True, config=HD_PLOT_CONFIG
+            )
         elif gge_view == "5. Reaction Norm Lines (Env × Entry)":
           rn_df = mat.reset_index().melt(
               id_vars=genotype_col,
@@ -1951,9 +2078,12 @@ if uploaded_file is not None:
           apply_pro_style(
               fig_rn,
               title=f"Reaction Norms Across Locations (Top {top_n_gge})",
-              height=560,
+              height=580,
+              right_margin=165,
           )
-          st.plotly_chart(fig_rn, use_container_width=True)
+          st.plotly_chart(
+              fig_rn, use_container_width=True, config=HD_PLOT_CONFIG
+          )
         else:
           fig_gge = go.Figure()
           fig_gge.add_hline(y=0, line_dash="dot", line_color="#90a4ae")
@@ -2046,8 +2176,9 @@ if uploaded_file is not None:
               go.Scatter(
                   x=g_sc[:, 0],
                   y=g_sc[:, 1],
-                  mode="markers+text",
-                  text=centered.index.astype(str),
+                  mode="markers+text" if show_geno_labels else "markers",
+                  text=centered.index.astype(str) if show_geno_labels else None,
+                  hovertext=centered.index.astype(str),
                   textposition="top center",
                   textfont=dict(size=10, color="#0f172a"),
                   marker=dict(
@@ -2079,14 +2210,17 @@ if uploaded_file is not None:
           apply_pro_style(
               fig_gge,
               title=f"{gge_view} (Top {top_n_gge}) — PC1 ({ve[0]:.1f}%) vs PC2 ({ve[1]:.1f}%) | Total: {total_ve:.1f}%",
-              height=640,
+              height=650,
+              legend_bottom=True,
           )
           fig_gge.update_layout(
               xaxis_title=f"PC1 ({ve[0]:.1f}%)",
               yaxis_title=f"PC2 ({ve[1]:.1f}%)",
               yaxis=dict(scaleanchor="x", scaleratio=1),
           )
-          st.plotly_chart(fig_gge, use_container_width=True)
+          st.plotly_chart(
+              fig_gge, use_container_width=True, config=HD_PLOT_CONFIG
+          )
       else:
         st.info("ℹ️ GGE Biplot requires ≥ 2 environments and ≥ 3 genotypes.")
 
@@ -2124,9 +2258,10 @@ if uploaded_file is not None:
                 style=global_chart_style,
                 color_seq=["#2e7d32"],
                 ascending=True,
-                left_margin=160,
+                left_margin=175,
             ),
             use_container_width=True,
+            config=HD_PLOT_CONFIG,
         )
         st.dataframe(top_e, use_container_width=True)
       with cc2:
@@ -2139,9 +2274,10 @@ if uploaded_file is not None:
                 style=global_chart_style,
                 color_seq=["#c62828"],
                 ascending=True,
-                left_margin=160,
+                left_margin=175,
             ),
             use_container_width=True,
+            config=HD_PLOT_CONFIG,
         )
         st.dataframe(bot_e, use_container_width=True)
 
@@ -2187,9 +2323,12 @@ if uploaded_file is not None:
       apply_pro_style(
           fig_quad,
           title=f"4-Quadrant Classification — {primary_trait} (Top-Left = Elite)",
-          height=540,
+          height=560,
+          legend_bottom=True,
       )
-      st.plotly_chart(fig_quad, use_container_width=True)
+      st.plotly_chart(
+          fig_quad, use_container_width=True, config=HD_PLOT_CONFIG
+      )
       st.dataframe(
           q_df.sort_values(["Tier", "mean"], ascending=[True, False]),
           use_container_width=True,
@@ -2247,9 +2386,14 @@ if uploaded_file is not None:
             marker=dict(size=12, line=dict(width=1, color="white"))
         )
         apply_pro_style(
-            fig_pca, title=f"2D PCA Diversity Clusters (K = {k})", height=500
+            fig_pca,
+            title=f"2D PCA Diversity Clusters (K = {k})",
+            height=520,
+            legend_bottom=True,
         )
-        st.plotly_chart(fig_pca, use_container_width=True)
+        st.plotly_chart(
+            fig_pca, use_container_width=True, config=HD_PLOT_CONFIG
+        )
 
         dend = feat_df.head(top_n_dend)
         Z = linkage(dend.values, method="ward")
@@ -2269,9 +2413,11 @@ if uploaded_file is not None:
         apply_pro_style(
             fig_d,
             title=f"Hierarchical Dendrogram (Top {top_n_dend} | Colored for K={k} Clusters)",
-            height=520,
+            height=560,
+            bottom_margin=140,
         )
-        st.plotly_chart(fig_d, use_container_width=True)
+        fig_d.update_layout(xaxis=dict(tickangle=-45))
+        st.plotly_chart(fig_d, use_container_width=True, config=HD_PLOT_CONFIG)
 
     # ====================================================
     # TAB 11: CUSTOM UPLOADED IMAGE GALLERY
