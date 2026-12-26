@@ -2240,4 +2240,143 @@ if uploaded_file is not None:
             x="PC1",
             y="PC2",
             color="Cluster",
-            color
+            color_discrete_sequence=ENV_PALETTE,
+            hover_name=genotype_col,
+        )
+        fig_pca.update_traces(
+            marker=dict(size=12, line=dict(width=1, color="white"))
+        )
+        apply_pro_style(
+            fig_pca, title=f"2D PCA Diversity Clusters (K = {k})", height=500
+        )
+        st.plotly_chart(fig_pca, use_container_width=True)
+
+        dend = feat_df.head(top_n_dend)
+        Z = linkage(dend.values, method="ward")
+        dist_list = sorted(Z[:, 2], reverse=True)
+        ct = (
+            float((dist_list[k - 2] + dist_list[k - 1]) / 2.0)
+            if len(dist_list) >= k and k >= 2
+            else 0.7 * float(max(Z[:, 2]))
+        )
+        fig_d = ff.create_dendrogram(
+            dend.values,
+            labels=dend.index.astype(str).tolist(),
+            linkagefun=lambda x: Z,
+            color_threshold=ct,
+            colorscale=ENV_PALETTE[: max(k + 1, 4)],
+        )
+        apply_pro_style(
+            fig_d,
+            title=f"Hierarchical Dendrogram (Top {top_n_dend} | Colored for K={k} Clusters)",
+            height=520,
+        )
+        st.plotly_chart(fig_d, use_container_width=True)
+
+    # ====================================================
+    # TAB 11: CUSTOM UPLOADED IMAGE GALLERY
+    # ====================================================
+    with tab11:
+      st.subheader("🖼️ Custom Analysis Image Gallery")
+      uploaded_imgs = st.file_uploader(
+          "Upload Your Custom Figures (.png, .jpg, .jpeg):",
+          type=["png", "jpg", "jpeg"],
+          accept_multiple_files=True,
+      )
+      if uploaded_imgs:
+        for img_file in uploaded_imgs:
+          st.image(img_file, caption=img_file.name, use_container_width=True)
+      else:
+        st.info("Upload one or more PNG/JPG images above to display them here.")
+
+    # ====================================================
+    # TAB 12: COMPLETE FINAL EXECUTIVE REPORT & EXPORTS
+    # ====================================================
+    with tab12:
+      st.subheader("📄 Complete Predictive Breeding Executive Report")
+      top_entry_name = entry_stats.sort_values("Mean", ascending=False).iloc[0][
+          genotype_col
+      ]
+      top_entry_val = entry_stats.sort_values("Mean", ascending=False).iloc[0][
+          "Mean"
+      ]
+
+      report_md = f"""# Predictive Breeding & Trial Analysis Report
+**Dataset:** `{uploaded_file.name}` {f"| **Sheet:** `{selected_sheet}`" if selected_sheet else ""}
+**Primary Trait:** `{primary_trait}` | **Locations:** `{len(chosen_locs)}` ({loc_scope}) | **Active Data:** `{norm_summary}`
+**Mode:** `{"Genomic + Phenotypic" if has_genotypic_data else "Phenotypic-Only"}` | **Replications Used (r):** `{n_reps_used}` | **Error Source:** `{error_source}`
+
+---
+
+## 1. Full Multi-Location Genetic Parameters & Heritability (Active Data)
+* **Total Observations:** {len(clean_df)} | **Entries:** {clean_df[genotype_col].nunique()} | **Environments:** {n_envs}
+* **Grand Mean:** {grand_mean:.3f}
+* **Genotypic Variance (σ²G):** {var_g:.4f}
+* **G×E Interaction Variance (σ²GE):** {var_ge:.4f}
+* **Plot Error Variance (σ²E):** {var_e_plot:.4f}
+* **Phenotypic Variance (σ²P):** {var_p:.4f}
+* **GCV (%):** {gcv_pct:.2f}% | **PCV (%):** {pcv_pct:.2f}%
+* **Broad-Sense Heritability (Full G×E Entry-Mean H²):** {h2_broad:.3f}
+* **Genetic Advance as % of Mean (GAM%, i=5%):** {gam_pct:.2f}%
+
+## 2. Top Performing Entry & Multi-Check Comparison
+* **Top Overall Entry:** **{top_entry_name}** (Mean: **{top_entry_val:.3f}**)
+* **Selected Checks ({len(selected_checks)}):** {", ".join(selected_checks) if selected_checks else "None selected"}
+* **Best Check Benchmark:** **{best_check_name}** ({best_check_val:.3f})
+"""
+      st.markdown(report_md)
+
+      ex1, ex2 = st.columns(2)
+      with ex1:
+        buf = io.BytesIO()
+        with pd.ExcelWriter(buf, engine="xlsxwriter") as writer:
+          clean_df.to_excel(
+              writer, sheet_name="Active_Transformed_Data", index=False
+          )
+          if "loc_cv_df" in locals():
+            loc_cv_df.to_excel(
+                writer, sheet_name="Normality_CV_CheckCV_H2", index=False
+            )
+          entry_stats.to_excel(
+              writer, sheet_name="BLUP_5Check_Advantage", index=False
+          )
+          if "waasby_df" in locals():
+            waasby_df.to_excel(writer, sheet_name="WAASBY", index=False)
+          if "mgidi_df" in locals():
+            mgidi_df.to_excel(writer, sheet_name="MGIDI", index=False)
+          if "gca_f" in locals():
+            gca_f.drop(columns=["Bar_Label"], errors="ignore").to_excel(
+                writer, sheet_name="Female_GCA_EBV", index=False
+            )
+            gca_m.drop(columns=["Bar_Label"], errors="ignore").to_excel(
+                writer, sheet_name="Male_GCA_EBV", index=False
+            )
+            cross_df.to_excel(writer, sheet_name="SCA_Crosses", index=False)
+          if "plan_df" in locals():
+            plan_df.to_excel(
+                writer, sheet_name="Predictive_Crossing_Plan", index=False
+            )
+          q_df.to_excel(writer, sheet_name="4_Quadrant_Tiers", index=False)
+
+        st.download_button(
+            "📥 Download Master Excel Report (.xlsx)",
+            buf.getvalue(),
+            "Enterprise_Predictive_Breeding_Report.xlsx",
+            mime="application/vnd.ms-excel",
+        )
+      with ex2:
+        st.download_button(
+            "📄 Download Executive Summary Report (.md)",
+            report_md,
+            "Predictive_Breeding_Executive_Report.md",
+            mime="text/markdown",
+        )
+
+  except Exception as err:
+    st.error(f"❌ Error executing analysis: {err}")
+
+else:
+  st.info(
+      "👈 Upload your Excel/CSV file in the sidebar (or download a multi-sheet"
+      " sample template to test all 12 tabs)."
+  )
