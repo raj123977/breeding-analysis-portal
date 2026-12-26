@@ -63,7 +63,7 @@ st.markdown(
     </style>
     <div class="hero-banner">
         <h1>🌾 Enterprise Predictive Breeding &amp; Trial Analysis Portal</h1>
-        <p>Selective Location Normalization • Synced CV% &amp; Heritability (H²) • Enlarged GCA/SCA • Predictive Yield + DFF Crossing Plan • Color-Coded 2D GGE &amp; AMMI • Multi-User Safe</p>
+        <p>100% Synced Active Data (Raw or Selective Normalization) • Raw vs. Active Verification • Individual CV% &amp; Separate CV% vs. H² • Predictive Yield + DFF • Multi-User Safe</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -552,7 +552,6 @@ if uploaded_file is not None:
         ["Raw Data (Original)", "Z-Score per Location", "% of Location Mean"],
     )
 
-    # Choose WHICH specific location(s) to normalize; others remain RAW & FIXED
     if norm_mode != "Raw Data (Original)":
       locs_to_normalize = st.sidebar.multiselect(
           "Select Location(s) to Normalize (Unselected stay Raw):",
@@ -562,10 +561,11 @@ if uploaded_file is not None:
     else:
       locs_to_normalize = []
 
+    # Build ACTIVE dataset `clean_df` (used by 100% of tabs!)
     clean_df = raw_clean_df.copy()
     if norm_mode != "Raw Data (Original)" and locs_to_normalize:
       norm_mask = clean_df[env_col].isin(locs_to_normalize)
-      for t in trait_cols:
+      for t in available_traits:
         sub = clean_df.loc[norm_mask]
         if norm_mode == "Z-Score per Location":
           gm = sub.groupby(env_col)[t].transform("mean")
@@ -596,6 +596,7 @@ if uploaded_file is not None:
         max_selections=5,
     )
 
+    # All Line x Tester analyses use ACTIVE clean_df
     lt_valid_df = clean_df[
         (clean_df[line_col] != "CHECK_OR_UNKNOWN")
         & (clean_df[tester_col] != "CHECK_OR_UNKNOWN")
@@ -622,13 +623,19 @@ if uploaded_file is not None:
     var_p = var_g + (var_e_plot / denom)
     h2_broad = (var_g / var_p) if var_p > 0 else 0.0
     gcv_pct = (
-        (np.sqrt(var_g) / abs(grand_mean) * 100) if abs(grand_mean) > 1e-6 else 0.0
+        (np.sqrt(var_g) / abs(grand_mean) * 100)
+        if abs(grand_mean) > 1e-6
+        else 0.0
     )
     pcv_pct = (
-        (np.sqrt(var_p) / abs(grand_mean) * 100) if abs(grand_mean) > 1e-6 else 0.0
+        (np.sqrt(var_p) / abs(grand_mean) * 100)
+        if abs(grand_mean) > 1e-6
+        else 0.0
     )
     ga_val = 2.06 * np.sqrt(var_p) * h2_broad
-    gam_pct = (ga_val / abs(grand_mean) * 100) if abs(grand_mean) > 1e-6 else 0.0
+    gam_pct = (
+        (ga_val / abs(grand_mean) * 100) if abs(grand_mean) > 1e-6 else 0.0
+    )
     entry_stats["BLUP"] = grand_mean + h2_broad * (
         entry_stats["Mean"] - grand_mean
     )
@@ -652,16 +659,16 @@ if uploaded_file is not None:
       st.success(
           f"🧬 **GENOMIC + PHENOTYPIC MODE**{sheet_label} | Markers:"
           f" **{len(marker_cols)}** | Locations: **{len(chosen_locs)}** |"
-          f" Norm: **{norm_summary}**"
+          f" Active Data: **{norm_summary}**"
       )
     else:
       st.info(
           f"📊 **PHENOTYPIC-ONLY MODE**{sheet_label} | Locations:"
           f" **{len(chosen_locs)}** | Auto-Reps: **{n_reps_used}** |"
-          f" Norm: **{norm_summary}**"
+          f" Active Data: **{norm_summary}**"
       )
 
-    # Top KPI Metrics
+    # Top KPI Metrics (Active Data)
     m1, m2, m3, m4, m5, m6 = st.columns(6)
     m1.metric("Observations", len(clean_df))
     m2.metric("Entries", clean_df[genotype_col].nunique())
@@ -701,42 +708,41 @@ if uploaded_file is not None:
 
     # ====================================================
     # TAB 1: INDIVIDUAL LOCATION CV% + SEPARATE CV% vs H²
-    # (NOW FULLY SYNCED WITH SELECTIVE NORMALIZATION!)
+    # (100% SYNCED WITH ACTIVE clean_df + RAW COMPARISON)
     # ====================================================
     with tab1:
       st.subheader(
           f"📊 Individual Location CV%, Separate CV% vs. Heritability (H²) &"
           f" Normality: {primary_trait}"
       )
-      with st.expander("📖 How to Read This Tab"):
+      with st.expander("📖 How to Read This Tab (Including Why % Mean Keeps CV% Same)"):
         st.markdown("""
-        * **`Data_Status` Column:** Confirms whether each location is **Normalized** (`Z-Score` / `% of Mean`) or **Raw (Fixed)** based on your sidebar selection.
-        * **Individual Location CV% Chart:** Shows experimental precision per site — **<10% (Green = Excellent)**, **10–20% (Amber = Good)**, **>20% (Red = High Error)**.
-        * **Separate CV% vs. Heritability (H²) Diagram:** Compares field error (CV%) against genetic signal (H²).
+        * **`Raw_Mean` vs. `Active_Mean`:** Confirms directly that your selected normalization updated the data.
+        * **Why `% of Location Mean` keeps CV% identical:** Multiplying every value in a location by a constant (`100 / Mean`) scales both `SD` and `Mean` equally, so `CV% = SD / Mean × 100` does not change mathematically — **however, pooling normalized locations together DOES change entry rankings, GGE, WAASBY, GCA/SCA, and pooled CV%.**
+        * **`Z-Score per Location`:** Sets each location's Mean to `0.0` and SD to `1.0` (`CV%` is mathematically undefined when Mean = 0).
         """)
 
       gp1, gp2, gp3, gp4, gp5 = st.columns(5)
-      gp1.metric("Genotypic Var (σ²G)", f"{var_g:.2f}")
-      gp2.metric("Phenotypic Var (σ²P)", f"{var_p:.2f}")
+      gp1.metric("Genotypic Var (σ²G)", f"{var_g:.3f}")
+      gp2.metric("Phenotypic Var (σ²P)", f"{var_p:.3f}")
       gp3.metric("GCV (%)", f"{gcv_pct:.2f}%")
       gp4.metric("PCV (%)", f"{pcv_pct:.2f}%")
       gp5.metric("Entry-Mean H²", f"{h2_broad:.3f}")
 
-      # Uses clean_df so normalization changes immediately update tables & CV%/H2 charts
       loc_rows = []
       for loc, g in clean_df.groupby(env_col):
         vals = g[primary_trait].dropna().values
+        raw_vals = raw_clean_df.loc[raw_clean_df[env_col] == loc, primary_trait].dropna().values
         if len(vals) >= 3:
           mean_v = float(np.mean(vals))
           sd_v = float(np.std(vals, ddof=1))
+          raw_mean_v = float(np.mean(raw_vals)) if len(raw_vals) > 0 else np.nan
+          raw_sd_v = float(np.std(raw_vals, ddof=1)) if len(raw_vals) > 1 else np.nan
           is_norm_loc = (
               norm_mode != "Raw Data (Original)" and loc in locs_to_normalize
           )
           data_status = f"Normalized ({norm_mode})" if is_norm_loc else "Raw (Fixed)"
-          if abs(mean_v) > 1e-6:
-            cv_pct = sd_v / abs(mean_v) * 100.0
-          else:
-            cv_pct = np.nan
+          cv_pct = (sd_v / abs(mean_v) * 100.0) if abs(mean_v) > 1e-6 else np.nan
           w_stat, p_val = shapiro(vals[:5000])
           es_l = g.groupby(genotype_col)[primary_trait].agg(["mean", "std"])
           vp_l = float(es_l["mean"].var()) if len(es_l) > 1 else 0.0
@@ -757,8 +763,10 @@ if uploaded_file is not None:
               "Data_Status": data_status,
               "N": len(vals),
               "Reps": r_l,
-              "Mean": round(mean_v, 3),
-              "SD": round(sd_v, 3),
+              "Raw_Mean": round(raw_mean_v, 2),
+              "Active_Mean": round(mean_v, 3),
+              "Raw_SD": round(raw_sd_v, 2),
+              "Active_SD": round(sd_v, 3),
               "CV%": round(cv_pct, 2) if pd.notna(cv_pct) else np.nan,
               "H2_Loc": round(h2_l, 3),
               "Quality": quality,
@@ -941,11 +949,6 @@ if uploaded_file is not None:
       st.subheader(
           f"🏆 Yield Advantage Over Up to 5 Commercial Checks: {primary_trait}"
       )
-      with st.expander("📖 How to Read This Tab"):
-        st.markdown("""
-        * Bars **above 0%** outperform that specific commercial check; bars **below 0%** trail it.
-        * **BLUP** shrinks noisy entry means toward the grand mean using heritability ($H^2$).
-        """)
       tc1, tc2 = st.columns([2, 1])
       with tc1:
         top_n_chk = st.slider(
@@ -961,9 +964,9 @@ if uploaded_file is not None:
 
       k1, k2, k3, k4 = st.columns(4)
       k1.metric("Broad-Sense H²", f"{h2_broad:.2f}")
-      k2.metric("Grand Mean", f"{grand_mean:.2f}")
-      k3.metric(f"Selection Diff. (Top {sel_frac}%)", f"{sel_diff:.2f}")
-      k4.metric("Expected Genetic Gain (ΔG)", f"{gen_gain:.2f}")
+      k2.metric("Grand Mean", f"{grand_mean:.3f}")
+      k3.metric(f"Selection Diff. (Top {sel_frac}%)", f"{sel_diff:.3f}")
+      k4.metric("Expected Genetic Gain (ΔG)", f"{gen_gain:.3f}")
 
       top_sub = entry_stats.sort_values("Mean", ascending=False).head(top_n_chk)
       t2_view = st.radio(
@@ -1044,10 +1047,6 @@ if uploaded_file is not None:
     # ====================================================
     with tab3:
       st.subheader(f"⚖️ WAASBY Stability & Productivity Index: {primary_trait}")
-      with st.expander("📖 How to Read This Tab"):
-        st.markdown("""
-        * **WAASBY (0–100):** Combines **Mean Performance (Y)** and **Stability (1/WAASB)**. Higher = better overall hybrid.
-        """)
       gxe_piv = clean_df.pivot_table(
           index=genotype_col,
           columns=env_col,
@@ -1135,10 +1134,6 @@ if uploaded_file is not None:
     # ====================================================
     with tab4:
       st.subheader("🎯 MGIDI — Multi-Trait Genotype-Ideotype Distance Index")
-      with st.expander("📖 How to Read This Tab"):
-        st.markdown("""
-        * **Lower MGIDI Score = Closer to the Ideal Ideotype** across all selected traits simultaneously.
-        """)
       if len(trait_cols) >= 2:
         top_n_mg = st.slider(
             "Select Top N Genotypes (Tab 4):", 5, 60, 20, step=5, key="slider_t4"
@@ -1227,11 +1222,6 @@ if uploaded_file is not None:
           f"🧬 Parental GCA/SCA — Enlarged High-Clarity Charts (vs"
           f" {best_check_name})"
       )
-      with st.expander("📖 How to Read This Tab"):
-        st.markdown("""
-        * **Bar Label Format:** **`GCA Effect | n=Number of Crosses | % Adv vs Best Check`**.
-        * **Positive GCA (+ Green/Blue):** Parent increases hybrid yield above average.
-        """)
       if lt_valid_df.empty:
         st.warning("⚠️ No valid Line × Tester crosses found.")
       else:
@@ -1259,7 +1249,7 @@ if uploaded_file is not None:
             gca_f["GCA_Female"] >= 0, "Positive (+)", "Negative (-)"
         )
         gca_f["Bar_Label"] = gca_f.apply(
-            lambda r: f"{r['GCA_Female']:+.1f} | n={int(r['N_Crosses'])} | {r['Pct_Adv']:+.1f}%",
+            lambda r: f"{r['GCA_Female']:+.2f} | n={int(r['N_Crosses'])} | {r['Pct_Adv']:+.1f}%",
             axis=1,
         )
 
@@ -1282,7 +1272,7 @@ if uploaded_file is not None:
             gca_m["GCA_Male"] >= 0, "Positive (+)", "Negative (-)"
         )
         gca_m["Bar_Label"] = gca_m.apply(
-            lambda r: f"{r['GCA_Male']:+.1f} | n={int(r['N_Crosses'])} | {r['Pct_Adv']:+.1f}%",
+            lambda r: f"{r['GCA_Male']:+.2f} | n={int(r['N_Crosses'])} | {r['Pct_Adv']:+.1f}%",
             axis=1,
         )
 
@@ -1334,7 +1324,7 @@ if uploaded_file is not None:
                 gf_top,
                 x_col="GCA_Female",
                 y_col=line_col,
-                title=f"Top {top_n_gca} Female Line GCA (Label: GCA | n=Crosses | % Adv vs {best_check_name})",
+                title=f"Top {top_n_gca} Female Line GCA ({norm_summary})",
                 style=global_chart_style,
                 color_col="Status",
                 color_seq=["#2e7d32", "#c62828"],
@@ -1353,7 +1343,7 @@ if uploaded_file is not None:
                 gm_top,
                 x_col="GCA_Male",
                 y_col=tester_col,
-                title=f"Top {top_n_gca} Male Tester GCA (Label: GCA | n=Crosses | % Adv vs {best_check_name})",
+                title=f"Top {top_n_gca} Male Tester GCA ({norm_summary})",
                 style=global_chart_style,
                 color_col="Status",
                 color_seq=["#1565c0", "#ef6c00"],
@@ -1374,29 +1364,25 @@ if uploaded_file is not None:
         ).head(top_n_gca)
         fig_sca = px.imshow(
             sca_piv,
-            text_auto=".1f",
+            text_auto=".2f",
             color_continuous_scale="RdBu_r",
             aspect="auto",
         )
         apply_pro_style(
             fig_sca,
-            title=f"SCA Heatmap (Top {top_n_gca} Female Lines × Male Testers)",
+            title=f"SCA Heatmap (Top {top_n_gca} Lines × Testers | {norm_summary})",
             height=max(520, top_n_gca * 28),
             left_margin=170,
         )
         st.plotly_chart(fig_sca, use_container_width=True)
 
     # ====================================================
-    # TAB 6: PREDICTIVE CROSSING PLAN (YIELD + DFF)
+    # TAB 6: PREDICTIVE CROSSING PLAN (100% ACTIVE clean_df!)
     # ====================================================
     with tab6:
       st.subheader(
-          "🧪 Predictive Crossing Plan — Estimated F₁ Yield & DFF Together"
+          f"🧪 Predictive Crossing Plan — Estimated F₁ Yield & DFF ({norm_summary})"
       )
-      with st.expander("📖 How to Read This Tab"):
-        st.markdown("""
-        * Select your **Yield column** and **DFF column** below — calculates both $\\hat{Y}_{ij} = \\mu + \\text{GCA}_i + \\text{GCA}_j$.
-        """)
       if lt_valid_df.empty:
         st.warning("⚠️ Need valid Line × Tester crosses to predict F₁s.")
       else:
@@ -1428,28 +1414,26 @@ if uploaded_file is not None:
               "Select Top N Crosses:", 5, 60, 20, step=5, key="slider_t6_cp"
           )
 
-        cp_df = lt_valid_df.copy()
-        cp_df[cp_yield_col] = df.loc[cp_df.index, cp_yield_col].values
-        mu_y = float(cp_df[cp_yield_col].mean())
-        gca_l_y = cp_df.groupby(line_col)[cp_yield_col].mean() - mu_y
-        gca_t_y = cp_df.groupby(tester_col)[cp_yield_col].mean() - mu_y
+        # Strictly uses ACTIVE normalized/raw `lt_valid_df` & `clean_df`!
+        mu_y = float(lt_valid_df[cp_yield_col].mean())
+        gca_l_y = lt_valid_df.groupby(line_col)[cp_yield_col].mean() - mu_y
+        gca_t_y = lt_valid_df.groupby(tester_col)[cp_yield_col].mean() - mu_y
 
         has_dff = cp_dff_col != "None"
         if has_dff:
-          cp_df[cp_dff_col] = df.loc[cp_df.index, cp_dff_col].values
-          mu_d = float(cp_df[cp_dff_col].mean())
-          gca_l_d = cp_df.groupby(line_col)[cp_dff_col].mean() - mu_d
-          gca_t_d = cp_df.groupby(tester_col)[cp_dff_col].mean() - mu_d
+          mu_d = float(lt_valid_df[cp_dff_col].mean())
+          gca_l_d = lt_valid_df.groupby(line_col)[cp_dff_col].mean() - mu_d
+          gca_t_d = lt_valid_df.groupby(tester_col)[cp_dff_col].mean() - mu_d
 
         chk_y_val = mu_y
         if selected_checks:
-          chk_y_df = df.loc[df[genotype_col].isin(selected_checks)]
+          chk_y_df = clean_df.loc[clean_df[genotype_col].isin(selected_checks)]
           if not chk_y_df.empty and chk_y_df[cp_yield_col].notna().any():
             chk_y_val = float(
                 chk_y_df.groupby(genotype_col)[cp_yield_col].mean().max()
             )
 
-        existing_pairs = set(zip(cp_df[line_col], cp_df[tester_col]))
+        existing_pairs = set(zip(lt_valid_df[line_col], lt_valid_df[tester_col]))
         plan_rows = []
         for l_name in gca_l_y.index:
           for t_name in gca_t_y.index:
@@ -1466,12 +1450,12 @@ if uploaded_file is not None:
                 "Female_Line": l_name,
                 "Male_Tester": t_name,
                 "Status": "Tested" if (l_name, t_name) in existing_pairs else "New (Untested)",
-                f"Predicted_{cp_yield_col}": round(pred_y, 2),
+                f"Predicted_{cp_yield_col}": round(pred_y, 3),
                 f"%_Adv_vs_{best_check_name}": round(pct_adv, 2),
             }
             if has_dff and not pd.isna(gca_l_d.get(l_name)) and not pd.isna(gca_t_d.get(t_name)):
               pred_d = mu_d + float(gca_l_d[l_name]) + float(gca_t_d[t_name])
-              row[f"Predicted_{cp_dff_col}"] = round(pred_d, 1)
+              row[f"Predicted_{cp_dff_col}"] = round(pred_d, 2)
             plan_rows.append(row)
 
         plan_df = pd.DataFrame(plan_rows).sort_values(
@@ -2086,23 +2070,23 @@ if uploaded_file is not None:
 
       report_md = f"""# Predictive Breeding & Trial Analysis Report
 **Dataset:** `{uploaded_file.name}` {f"| **Sheet:** `{selected_sheet}`" if selected_sheet else ""}
-**Primary Trait:** `{primary_trait}` | **Locations:** `{len(chosen_locs)}` ({loc_scope}) | **Normalization:** `{norm_summary}`
+**Primary Trait:** `{primary_trait}` | **Locations:** `{len(chosen_locs)}` ({loc_scope}) | **Active Data:** `{norm_summary}`
 **Mode:** `{"Genomic + Phenotypic" if has_genotypic_data else "Phenotypic-Only"}` | **Replications Used (r):** `{n_reps_used}`
 
 ---
 
-## 1. Genetic Parameters & Heritability
+## 1. Genetic Parameters & Heritability (Active Data)
 * **Total Observations:** {len(clean_df)} | **Entries:** {clean_df[genotype_col].nunique()} | **Environments:** {n_envs}
-* **Grand Mean:** {grand_mean:.2f}
-* **Genotypic Variance (σ²G):** {var_g:.2f} | **Phenotypic Variance (σ²P):** {var_p:.2f}
+* **Grand Mean:** {grand_mean:.3f}
+* **Genotypic Variance (σ²G):** {var_g:.3f} | **Phenotypic Variance (σ²P):** {var_p:.3f}
 * **GCV (%):** {gcv_pct:.2f}% | **PCV (%):** {pcv_pct:.2f}%
 * **Broad-Sense Heritability (Entry-Mean H²):** {h2_broad:.3f}
 * **Genetic Advance as % of Mean (GAM%, i=5%):** {gam_pct:.2f}%
 
 ## 2. Top Performing Entry & Multi-Check Comparison
-* **Top Overall Entry:** **{top_entry_name}** (Mean: **{top_entry_val:.2f}**)
+* **Top Overall Entry:** **{top_entry_name}** (Mean: **{top_entry_val:.3f}**)
 * **Selected Checks ({len(selected_checks)}):** {", ".join(selected_checks) if selected_checks else "None selected"}
-* **Best Check Benchmark:** **{best_check_name}** ({best_check_val:.2f})
+* **Best Check Benchmark:** **{best_check_name}** ({best_check_val:.3f})
 """
       st.markdown(report_md)
 
@@ -2110,7 +2094,7 @@ if uploaded_file is not None:
       with ex1:
         buf = io.BytesIO()
         with pd.ExcelWriter(buf, engine="xlsxwriter") as writer:
-          clean_df.to_excel(writer, sheet_name="Normalized_Data", index=False)
+          clean_df.to_excel(writer, sheet_name="Active_Normalized_Data", index=False)
           if "loc_cv_df" in locals():
             loc_cv_df.to_excel(
                 writer, sheet_name="Normality_CV_H2", index=False
