@@ -63,7 +63,7 @@ st.markdown(
     </style>
     <div class="hero-banner">
         <h1>🌾 Enterprise Predictive Breeding &amp; Trial Analysis Portal</h1>
-        <p>100% Synced Active Data (Raw or Selective Normalization) • Raw vs. Active Verification • Individual CV% &amp; Separate CV% vs. H² • Predictive Yield + DFF • Multi-User Safe</p>
+        <p>Log10 &amp; Square Root Transformations • Selective Location Normalization • Raw vs. Active CV% Verification • Synced 12-Tab Analysis • Multi-User Safe</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -88,12 +88,15 @@ ENV_PALETTE = [
 # ==========================================
 # GLOBAL HIGH-VISIBILITY CHART STYLING
 # ==========================================
-def apply_pro_style(fig, title=None, height=500, left_margin=75, right_margin=45):
+def apply_pro_style(
+    fig, title=None, height=500, left_margin=75, right_margin=45, top_margin=82
+):
   fig.update_layout(
       title=dict(
           text=f"<b>{title}</b>" if title else None,
-          font=dict(size=16, color="#0f172a"),
+          font=dict(size=15, color="#0f172a"),
           x=0.02,
+          y=0.97,
       )
       if title
       else None,
@@ -101,7 +104,7 @@ def apply_pro_style(fig, title=None, height=500, left_margin=75, right_margin=45
       paper_bgcolor="#ffffff",
       font=dict(family="Arial, sans-serif", size=13, color="#1e293b"),
       height=height,
-      margin=dict(l=left_margin, r=right_margin, t=68, b=68),
+      margin=dict(l=left_margin, r=right_margin, t=top_margin, b=68),
       xaxis=dict(
           showgrid=True,
           gridcolor="#e2e8f0",
@@ -525,9 +528,9 @@ if uploaded_file is not None:
     )
 
     # ====================================================
-    # LOCATION FILTER + SELECTIVE LOCATION NORMALIZATION
+    # LOCATION FILTER + SELECTIVE TRANSFORMATION / NORMALIZATION
     # ====================================================
-    st.sidebar.header("📏 Location Filter & Selective Normalization")
+    st.sidebar.header("📏 Location Filter & Transformation")
     all_locs = sorted(raw_clean_df[env_col].unique().tolist(), key=str)
     loc_scope = st.sidebar.radio(
         "Locations Included in Analysis:",
@@ -548,13 +551,19 @@ if uploaded_file is not None:
     raw_clean_df = raw_clean_df[raw_clean_df[env_col].isin(chosen_locs)].copy()
 
     norm_mode = st.sidebar.radio(
-        "Normalization Method:",
-        ["Raw Data (Original)", "Z-Score per Location", "% of Location Mean"],
+        "Normalization / Transformation Method:",
+        [
+            "Raw Data (Original)",
+            "Log10 Transformation (Lowers CV%)",
+            "Square Root Transformation (Lowers CV%)",
+            "% of Location Mean",
+            "Z-Score per Location",
+        ],
     )
 
     if norm_mode != "Raw Data (Original)":
       locs_to_normalize = st.sidebar.multiselect(
-          "Select Location(s) to Normalize (Unselected stay Raw):",
+          "Select Location(s) to Transform (Unselected stay Raw):",
           chosen_locs,
           default=chosen_locs,
       )
@@ -567,7 +576,15 @@ if uploaded_file is not None:
       norm_mask = clean_df[env_col].isin(locs_to_normalize)
       for t in available_traits:
         sub = clean_df.loc[norm_mask]
-        if norm_mode == "Z-Score per Location":
+        if norm_mode == "Log10 Transformation (Lowers CV%)":
+          min_v = sub[t].min()
+          shift = (abs(min_v) + 1.0) if pd.notna(min_v) and min_v <= 0 else 1.0
+          clean_df.loc[norm_mask, t] = np.log10(sub[t] + shift)
+        elif norm_mode == "Square Root Transformation (Lowers CV%)":
+          min_v = sub[t].min()
+          shift = abs(min_v) if pd.notna(min_v) and min_v < 0 else 0.0
+          clean_df.loc[norm_mask, t] = np.sqrt(sub[t] + shift)
+        elif norm_mode == "Z-Score per Location":
           gm = sub.groupby(env_col)[t].transform("mean")
           gs = sub.groupby(env_col)[t].transform("std").replace(0, 1).fillna(1)
           clean_df.loc[norm_mask, t] = (sub[t] - gm) / gs
@@ -596,7 +613,6 @@ if uploaded_file is not None:
         max_selections=5,
     )
 
-    # All Line x Tester analyses use ACTIVE clean_df
     lt_valid_df = clean_df[
         (clean_df[line_col] != "CHECK_OR_UNKNOWN")
         & (clean_df[tester_col] != "CHECK_OR_UNKNOWN")
@@ -650,8 +666,13 @@ if uploaded_file is not None:
 
     # Mode Banner
     sheet_label = f" | Sheet: **{selected_sheet}**" if selected_sheet else ""
+    short_norm = (
+        norm_mode.replace(" (Lowers CV%)", "")
+        if norm_mode != "Raw Data (Original)"
+        else "Raw"
+    )
     norm_summary = (
-        f"{norm_mode} on {len(locs_to_normalize)}/{len(chosen_locs)} loc(s)"
+        f"{short_norm} on {len(locs_to_normalize)}/{len(chosen_locs)} loc(s)"
         if norm_mode != "Raw Data (Original)" and locs_to_normalize
         else "Raw Data (Original)"
     )
@@ -708,23 +729,16 @@ if uploaded_file is not None:
 
     # ====================================================
     # TAB 1: INDIVIDUAL LOCATION CV% + SEPARATE CV% vs H²
-    # (100% SYNCED WITH ACTIVE clean_df + RAW COMPARISON)
+    # (INCLUDES Raw_CV% vs Active_CV% COMPARISON!)
     # ====================================================
     with tab1:
       st.subheader(
-          f"📊 Individual Location CV%, Separate CV% vs. Heritability (H²) &"
+          f"📊 Individual Location CV%, CV% vs. Heritability (H²) &"
           f" Normality: {primary_trait}"
       )
-      with st.expander("📖 How to Read This Tab (Including Why % Mean Keeps CV% Same)"):
-        st.markdown("""
-        * **`Raw_Mean` vs. `Active_Mean`:** Confirms directly that your selected normalization updated the data.
-        * **Why `% of Location Mean` keeps CV% identical:** Multiplying every value in a location by a constant (`100 / Mean`) scales both `SD` and `Mean` equally, so `CV% = SD / Mean × 100` does not change mathematically — **however, pooling normalized locations together DOES change entry rankings, GGE, WAASBY, GCA/SCA, and pooled CV%.**
-        * **`Z-Score per Location`:** Sets each location's Mean to `0.0` and SD to `1.0` (`CV%` is mathematically undefined when Mean = 0).
-        """)
-
       gp1, gp2, gp3, gp4, gp5 = st.columns(5)
-      gp1.metric("Genotypic Var (σ²G)", f"{var_g:.3f}")
-      gp2.metric("Phenotypic Var (σ²P)", f"{var_p:.3f}")
+      gp1.metric("Genotypic Var (σ²G)", f"{var_g:.4f}")
+      gp2.metric("Phenotypic Var (σ²P)", f"{var_p:.4f}")
       gp3.metric("GCV (%)", f"{gcv_pct:.2f}%")
       gp4.metric("PCV (%)", f"{pcv_pct:.2f}%")
       gp5.metric("Entry-Mean H²", f"{h2_broad:.3f}")
@@ -732,16 +746,27 @@ if uploaded_file is not None:
       loc_rows = []
       for loc, g in clean_df.groupby(env_col):
         vals = g[primary_trait].dropna().values
-        raw_vals = raw_clean_df.loc[raw_clean_df[env_col] == loc, primary_trait].dropna().values
+        raw_vals = (
+            raw_clean_df.loc[raw_clean_df[env_col] == loc, primary_trait]
+            .dropna()
+            .values
+        )
         if len(vals) >= 3:
           mean_v = float(np.mean(vals))
           sd_v = float(np.std(vals, ddof=1))
           raw_mean_v = float(np.mean(raw_vals)) if len(raw_vals) > 0 else np.nan
-          raw_sd_v = float(np.std(raw_vals, ddof=1)) if len(raw_vals) > 1 else np.nan
+          raw_sd_v = (
+              float(np.std(raw_vals, ddof=1)) if len(raw_vals) > 1 else np.nan
+          )
+          raw_cv_pct = (
+              (raw_sd_v / abs(raw_mean_v) * 100.0)
+              if pd.notna(raw_mean_v) and abs(raw_mean_v) > 1e-6
+              else np.nan
+          )
           is_norm_loc = (
               norm_mode != "Raw Data (Original)" and loc in locs_to_normalize
           )
-          data_status = f"Normalized ({norm_mode})" if is_norm_loc else "Raw (Fixed)"
+          data_status = short_norm if is_norm_loc else "Raw (Fixed)"
           cv_pct = (sd_v / abs(mean_v) * 100.0) if abs(mean_v) > 1e-6 else np.nan
           w_stat, p_val = shapiro(vals[:5000])
           es_l = g.groupby(genotype_col)[primary_trait].agg(["mean", "std"])
@@ -749,7 +774,9 @@ if uploaded_file is not None:
           ve_l = float((es_l["std"].fillna(0) ** 2).mean())
           r_l = max(1, g[rep_col].nunique())
           vg_l = max(0.0, vp_l - ve_l / r_l)
-          h2_l = (vg_l / (vg_l + ve_l / r_l)) if (vg_l + ve_l / r_l) > 0 else 0.0
+          h2_l = (
+              (vg_l / (vg_l + ve_l / r_l)) if (vg_l + ve_l / r_l) > 0 else 0.0
+          )
           if pd.isna(cv_pct):
             quality = "N/A (Z-Score μ≈0)"
           elif cv_pct < 10:
@@ -765,9 +792,8 @@ if uploaded_file is not None:
               "Reps": r_l,
               "Raw_Mean": round(raw_mean_v, 2),
               "Active_Mean": round(mean_v, 3),
-              "Raw_SD": round(raw_sd_v, 2),
-              "Active_SD": round(sd_v, 3),
-              "CV%": round(cv_pct, 2) if pd.notna(cv_pct) else np.nan,
+              "Raw_CV%": round(raw_cv_pct, 2) if pd.notna(raw_cv_pct) else np.nan,
+              "Active_CV%": round(cv_pct, 2) if pd.notna(cv_pct) else np.nan,
               "H2_Loc": round(h2_l, 3),
               "Quality": quality,
               "Shapiro_W": round(w_stat, 4),
@@ -781,11 +807,11 @@ if uploaded_file is not None:
 
       cv1, cv2 = st.columns(2)
       with cv1:
-        if not loc_cv_df.empty and loc_cv_df["CV%"].notna().any():
+        if not loc_cv_df.empty and loc_cv_df["Active_CV%"].notna().any():
           fig_cv_only = px.bar(
-              loc_cv_df.dropna(subset=["CV%"]),
+              loc_cv_df.dropna(subset=["Active_CV%"]),
               x="Location",
-              y="CV%",
+              y="Active_CV%",
               color="Quality",
               color_discrete_map={
                   "Excellent (<10%)": "#2e7d32",
@@ -793,27 +819,44 @@ if uploaded_file is not None:
                   "High Error (>20%)": "#c62828",
                   "N/A (Z-Score μ≈0)": "#64748b",
               },
-              text_auto=".1f",
+              text_auto=".2f",
           )
           fig_cv_only.update_traces(textposition="outside", cliponaxis=False)
-          fig_cv_only.add_hline(y=10, line_dash="dash", line_color="#2e7d32", annotation_text="10% Excellent")
-          fig_cv_only.add_hline(y=20, line_dash="dash", line_color="#c62828", annotation_text="20% Limit")
-          apply_pro_style(fig_cv_only, title=f"Individual Location CV% ({norm_summary})", height=480)
+          fig_cv_only.add_hline(
+              y=10,
+              line_dash="dash",
+              line_color="#2e7d32",
+              annotation_text="10% Excellent",
+          )
+          fig_cv_only.add_hline(
+              y=20,
+              line_dash="dash",
+              line_color="#c62828",
+              annotation_text="20% Limit",
+          )
+          apply_pro_style(
+              fig_cv_only,
+              title=f"Individual Location CV% ({norm_summary})",
+              height=490,
+              top_margin=85,
+          )
           st.plotly_chart(fig_cv_only, use_container_width=True)
         else:
-          st.info("CV% is undefined for Z-Score normalized locations because mean = 0.")
+          st.info(
+              "CV% is undefined for Z-Score normalized locations because mean = 0."
+          )
 
       with cv2:
         if not loc_cv_df.empty:
           fig_cv_h2 = go.Figure()
-          if loc_cv_df["CV%"].notna().any():
+          if loc_cv_df["Active_CV%"].notna().any():
             fig_cv_h2.add_trace(
                 go.Bar(
                     x=loc_cv_df["Location"],
-                    y=loc_cv_df["CV%"],
-                    name="CV (%)",
+                    y=loc_cv_df["Active_CV%"],
+                    name="Active CV (%)",
                     marker_color="#1565c0",
-                    text=loc_cv_df["CV%"].round(1),
+                    text=loc_cv_df["Active_CV%"].round(2),
                     textposition="outside",
                 )
             )
@@ -830,16 +873,27 @@ if uploaded_file is not None:
                   textposition="top center",
               )
           )
-          apply_pro_style(fig_cv_h2, title=f"CV% vs. Heritability (H²) ({norm_summary})", height=480)
+          apply_pro_style(
+              fig_cv_h2,
+              title=f"CV% vs. Heritability (H²) ({norm_summary})",
+              height=490,
+              top_margin=95,
+          )
           fig_cv_h2.update_layout(
               yaxis=dict(title="CV (%)"),
               yaxis2=dict(
                   title="Heritability (H²)",
                   overlaying="y",
                   side="right",
-                  range=[0, 1.15],
+                  range=[0, 1.18],
               ),
-              legend=dict(orientation="h", y=1.14),
+              legend=dict(
+                  orientation="h",
+                  yanchor="bottom",
+                  y=1.01,
+                  xanchor="center",
+                  x=0.5,
+              ),
           )
           st.plotly_chart(fig_cv_h2, use_container_width=True)
 
@@ -847,7 +901,13 @@ if uploaded_file is not None:
       with c3:
         dist_view = st.radio(
             "Distribution Plot Type:",
-            ["Box Plot", "Violin Plot", "Histogram + Box", "ECDF Cumulative", "Normal Q-Q Plot"],
+            [
+                "Box Plot",
+                "Violin Plot",
+                "Histogram + Box",
+                "ECDF Cumulative",
+                "Normal Q-Q Plot",
+            ],
             horizontal=True,
         )
         if dist_view == "Box Plot":
@@ -859,7 +919,9 @@ if uploaded_file is not None:
               color_discrete_sequence=ENV_PALETTE,
               points="outliers",
           )
-          apply_pro_style(fig_d, title=f"Box Plot by Location ({norm_summary})", height=480)
+          apply_pro_style(
+              fig_d, title=f"Box Plot by Location ({norm_summary})", height=480
+          )
         elif dist_view == "Violin Plot":
           fig_d = px.violin(
               clean_df,
@@ -870,7 +932,11 @@ if uploaded_file is not None:
               box=True,
               points="outliers",
           )
-          apply_pro_style(fig_d, title=f"Violin Plot by Location ({norm_summary})", height=480)
+          apply_pro_style(
+              fig_d,
+              title=f"Violin Plot by Location ({norm_summary})",
+              height=480,
+          )
         elif dist_view == "Histogram + Box":
           fig_d = px.histogram(
               clean_df,
@@ -879,7 +945,9 @@ if uploaded_file is not None:
               nbins=25,
               color_discrete_sequence=["#00897b"],
           )
-          apply_pro_style(fig_d, title=f"Histogram & Boxplot ({norm_summary})", height=480)
+          apply_pro_style(
+              fig_d, title=f"Histogram & Boxplot ({norm_summary})", height=480
+          )
         elif dist_view == "ECDF Cumulative":
           fig_d = px.ecdf(
               clean_df,
@@ -887,11 +955,17 @@ if uploaded_file is not None:
               color=env_col,
               color_discrete_sequence=ENV_PALETTE,
           )
-          apply_pro_style(fig_d, title=f"ECDF Cumulative Distribution ({norm_summary})", height=480)
+          apply_pro_style(
+              fig_d,
+              title=f"ECDF Cumulative Distribution ({norm_summary})",
+              height=480,
+          )
         else:
           vals_all = clean_df[primary_trait].dropna().values
           if len(vals_all) >= 3 and np.std(vals_all) > 0:
-            (osm, osr), (slope, intercept, r_qq) = probplot(vals_all, dist="norm")
+            (osm, osr), (slope, intercept, r_qq) = probplot(
+                vals_all, dist="norm"
+            )
             fig_d = go.Figure()
             fig_d.add_trace(
                 go.Scatter(
@@ -922,7 +996,9 @@ if uploaded_file is not None:
             )
           else:
             fig_d = go.Figure()
-            apply_pro_style(fig_d, title="Insufficient variance for Q-Q Plot", height=480)
+            apply_pro_style(
+                fig_d, title="Insufficient variance for Q-Q Plot", height=480
+            )
         st.plotly_chart(fig_d, use_container_width=True)
 
       with c4:
@@ -936,7 +1012,9 @@ if uploaded_file is not None:
               zmax=1,
           )
           apply_pro_style(
-              fig_corr, title="Trait Correlation Matrix Heatmap (Pearson r)", height=480
+              fig_corr,
+              title="Trait Correlation Matrix Heatmap (Pearson r)",
+              height=480,
           )
           st.plotly_chart(fig_corr, use_container_width=True)
         else:
@@ -988,7 +1066,9 @@ if uploaded_file is not None:
                 else 0.0
             )
             pct_cols.append(col_name)
-          top_sub = entry_stats.sort_values("Mean", ascending=False).head(top_n_chk)
+          top_sub = entry_stats.sort_values("Mean", ascending=False).head(
+              top_n_chk
+          )
           melted_chk = top_sub.melt(
               id_vars=[genotype_col],
               value_vars=pct_cols,
@@ -1007,7 +1087,7 @@ if uploaded_file is not None:
           fig_mc.add_hline(y=0, line_dash="dash", line_color="black")
           apply_pro_style(
               fig_mc,
-              title=f"Top {top_n_chk} Entries: % Yield Advantage Across {len(selected_checks)} Checks",
+              title=f"Top {top_n_chk} Entries: % Advantage Across {len(selected_checks)} Checks",
               height=540,
           )
           fig_mc.update_layout(xaxis={"tickangle": -45})
@@ -1023,7 +1103,9 @@ if uploaded_file is not None:
             color=genotype_col,
             color_discrete_sequence=ENV_PALETTE,
         )
-        apply_pro_style(fig_tb, title=f"Top {top_n_chk} Entries — Box Plot", height=540)
+        apply_pro_style(
+            fig_tb, title=f"Top {top_n_chk} Entries — Box Plot", height=540
+        )
         fig_tb.update_layout(xaxis={"tickangle": -45}, showlegend=False)
         st.plotly_chart(fig_tb, use_container_width=True)
       else:
@@ -1036,7 +1118,9 @@ if uploaded_file is not None:
             color_discrete_sequence=ENV_PALETTE,
             box=True,
         )
-        apply_pro_style(fig_tv, title=f"Top {top_n_chk} Entries — Violin Plot", height=540)
+        apply_pro_style(
+            fig_tv, title=f"Top {top_n_chk} Entries — Violin Plot", height=540
+        )
         fig_tv.update_layout(xaxis={"tickangle": -45}, showlegend=False)
         st.plotly_chart(fig_tv, use_container_width=True)
 
@@ -1123,7 +1207,11 @@ if uploaded_file is not None:
           )
           fig_ws.update_traces(marker=dict(size=10, line=dict(width=1, color="white")))
           fig_ws.add_hline(y=grand_m, line_dash="dash", line_color="black")
-          apply_pro_style(fig_ws, title="WAASB vs. Mean Performance (Top-Left = Ideal)", height=520)
+          apply_pro_style(
+              fig_ws,
+              title="WAASB vs. Mean Performance (Top-Left = Ideal)",
+              height=520,
+          )
           st.plotly_chart(fig_ws, use_container_width=True)
         st.dataframe(waasby_df.head(top_n_wb), use_container_width=True)
       else:
@@ -1388,11 +1476,19 @@ if uploaded_file is not None:
       else:
         cp_sel1, cp_sel2, cp_sel3 = st.columns(3)
         yield_guess = next(
-            (i for i, c in enumerate(available_traits) if any(k in c.lower() for k in ["yield", "grain", "kg"])),
+            (
+                i
+                for i, c in enumerate(available_traits)
+                if any(k in c.lower() for k in ["yield", "grain", "kg"])
+            ),
             0,
         )
         dff_guess = next(
-            (i for i, c in enumerate(available_traits) if any(k in c.lower() for k in ["dff", "flower", "day"])),
+            (
+                i
+                for i, c in enumerate(available_traits)
+                if any(k in c.lower() for k in ["dff", "flower", "day"])
+            ),
             min(1, len(available_traits) - 1),
         )
         with cp_sel1:
@@ -1414,7 +1510,6 @@ if uploaded_file is not None:
               "Select Top N Crosses:", 5, 60, 20, step=5, key="slider_t6_cp"
           )
 
-        # Strictly uses ACTIVE normalized/raw `lt_valid_df` & `clean_df`!
         mu_y = float(lt_valid_df[cp_yield_col].mean())
         gca_l_y = lt_valid_df.groupby(line_col)[cp_yield_col].mean() - mu_y
         gca_t_y = lt_valid_df.groupby(tester_col)[cp_yield_col].mean() - mu_y
@@ -1433,7 +1528,9 @@ if uploaded_file is not None:
                 chk_y_df.groupby(genotype_col)[cp_yield_col].mean().max()
             )
 
-        existing_pairs = set(zip(lt_valid_df[line_col], lt_valid_df[tester_col]))
+        existing_pairs = set(
+            zip(lt_valid_df[line_col], lt_valid_df[tester_col])
+        )
         plan_rows = []
         for l_name in gca_l_y.index:
           for t_name in gca_t_y.index:
@@ -1449,11 +1546,19 @@ if uploaded_file is not None:
                 "Proposed_Cross": f"{l_name} × {t_name}",
                 "Female_Line": l_name,
                 "Male_Tester": t_name,
-                "Status": "Tested" if (l_name, t_name) in existing_pairs else "New (Untested)",
+                "Status": (
+                    "Tested"
+                    if (l_name, t_name) in existing_pairs
+                    else "New (Untested)"
+                ),
                 f"Predicted_{cp_yield_col}": round(pred_y, 3),
                 f"%_Adv_vs_{best_check_name}": round(pct_adv, 2),
             }
-            if has_dff and not pd.isna(gca_l_d.get(l_name)) and not pd.isna(gca_t_d.get(t_name)):
+            if (
+                has_dff
+                and not pd.isna(gca_l_d.get(l_name))
+                and not pd.isna(gca_t_d.get(t_name))
+            ):
               pred_d = mu_d + float(gca_l_d[l_name]) + float(gca_t_d[t_name])
               row[f"Predicted_{cp_dff_col}"] = round(pred_d, 2)
             plan_rows.append(row)
@@ -1545,7 +1650,9 @@ if uploaded_file is not None:
                 labels={"x": "Observed", "y": "CV Predicted GEBV"},
                 color_discrete_sequence=["#7b1fa2"],
             )
-            apply_pro_style(fig_gebv, title="Observed vs. Cross-Validated GEBV", height=480)
+            apply_pro_style(
+                fig_gebv, title="Observed vs. Cross-Validated GEBV", height=480
+            )
             st.plotly_chart(fig_gebv, use_container_width=True)
           with gc2:
             eff_rows = []
@@ -1583,7 +1690,12 @@ if uploaded_file is not None:
                   },
               )
               fig_eff.add_vline(x=0, line_color="black")
-              apply_pro_style(fig_eff, title="Single-Locus Effect (Carriers minus Absent, Δ Score)", height=480, left_margin=130)
+              apply_pro_style(
+                  fig_eff,
+                  title="Single-Locus Effect (Carriers minus Absent, Δ Score)",
+                  height=480,
+                  left_margin=130,
+              )
               st.plotly_chart(fig_eff, use_container_width=True)
           m_piv = clean_df.groupby(genotype_col)[marker_cols].mean().head(
               top_n_gen
@@ -1591,7 +1703,12 @@ if uploaded_file is not None:
           fig_mp = px.imshow(
               m_piv, color_continuous_scale="YlGnBu", aspect="auto"
           )
-          apply_pro_style(fig_mp, title=f"Marker Dosage Profile (Top {top_n_gen} Entries)", height=520, left_margin=160)
+          apply_pro_style(
+              fig_mp,
+              title=f"Marker Dosage Profile (Top {top_n_gen} Entries)",
+              height=520,
+              left_margin=160,
+          )
           st.plotly_chart(fig_mp, use_container_width=True)
       else:
         st.info(
@@ -1657,7 +1774,9 @@ if uploaded_file is not None:
                 zmin=-1,
                 zmax=1,
             )
-            apply_pro_style(fig_lc, title="Inter-Location Correlation Heatmap (r)", height=520)
+            apply_pro_style(
+                fig_lc, title="Inter-Location Correlation Heatmap (r)", height=520
+            )
             st.plotly_chart(fig_lc, use_container_width=True)
           with ac2:
             g_mean = mat.mean(axis=1)
@@ -1706,7 +1825,9 @@ if uploaded_file is not None:
                       name=f"Loc: {en}",
                   )
               )
-            apply_pro_style(fig_ammi, title=f"AMMI-1 Biplot (Top {top_n_gge})", height=520)
+            apply_pro_style(
+                fig_ammi, title=f"AMMI-1 Biplot (Top {top_n_gge})", height=520
+            )
             fig_ammi.update_layout(
                 xaxis_title=f"Mean {primary_trait}", yaxis_title="IPCA1 Score"
             )
@@ -1725,7 +1846,11 @@ if uploaded_file is not None:
               markers=True,
               color_discrete_sequence=ENV_PALETTE,
           )
-          apply_pro_style(fig_rn, title=f"Reaction Norms Across Locations (Top {top_n_gge})", height=560)
+          apply_pro_style(
+              fig_rn,
+              title=f"Reaction Norms Across Locations (Top {top_n_gge})",
+              height=560,
+          )
           st.plotly_chart(fig_rn, use_container_width=True)
         else:
           fig_gge = go.Figure()
@@ -2015,7 +2140,9 @@ if uploaded_file is not None:
             hover_name=genotype_col,
         )
         fig_pca.update_traces(marker=dict(size=12, line=dict(width=1, color="white")))
-        apply_pro_style(fig_pca, title=f"2D PCA Diversity Clusters (K = {k})", height=500)
+        apply_pro_style(
+            fig_pca, title=f"2D PCA Diversity Clusters (K = {k})", height=500
+        )
         st.plotly_chart(fig_pca, use_container_width=True)
 
         dend = feat_df.head(top_n_dend)
@@ -2078,7 +2205,7 @@ if uploaded_file is not None:
 ## 1. Genetic Parameters & Heritability (Active Data)
 * **Total Observations:** {len(clean_df)} | **Entries:** {clean_df[genotype_col].nunique()} | **Environments:** {n_envs}
 * **Grand Mean:** {grand_mean:.3f}
-* **Genotypic Variance (σ²G):** {var_g:.3f} | **Phenotypic Variance (σ²P):** {var_p:.3f}
+* **Genotypic Variance (σ²G):** {var_g:.4f} | **Phenotypic Variance (σ²P):** {var_p:.4f}
 * **GCV (%):** {gcv_pct:.2f}% | **PCV (%):** {pcv_pct:.2f}%
 * **Broad-Sense Heritability (Entry-Mean H²):** {h2_broad:.3f}
 * **Genetic Advance as % of Mean (GAM%, i=5%):** {gam_pct:.2f}%
@@ -2094,7 +2221,9 @@ if uploaded_file is not None:
       with ex1:
         buf = io.BytesIO()
         with pd.ExcelWriter(buf, engine="xlsxwriter") as writer:
-          clean_df.to_excel(writer, sheet_name="Active_Normalized_Data", index=False)
+          clean_df.to_excel(
+              writer, sheet_name="Active_Transformed_Data", index=False
+          )
           if "loc_cv_df" in locals():
             loc_cv_df.to_excel(
                 writer, sheet_name="Normality_CV_H2", index=False
