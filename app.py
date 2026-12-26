@@ -6,16 +6,8 @@ import plotly.figure_factory as ff
 import plotly.graph_objects as go
 from scipy.cluster.hierarchy import linkage
 from scipy.spatial import ConvexHull
-from scipy.stats import (
-    f as f_dist,
-    kurtosis,
-    mannwhitneyu,
-    pearsonr,
-    probplot,
-    shapiro,
-    skew,
-    t as t_dist,
-)
+from scipy.stats import f as f_dist
+from scipy.stats import kurtosis, mannwhitneyu, pearsonr, probplot, shapiro, skew, t as t_dist
 from sklearn.cluster import KMeans
 from sklearn.decomposition import FactorAnalysis, PCA
 from sklearn.linear_model import Ridge
@@ -81,7 +73,7 @@ st.markdown(
     </style>
     <div class="hero-banner">
         <h1>🌾 Enterprise Predictive Breeding &amp; Trial Analysis Portal</h1>
-        <p>Pooled ANOVA + LSD/CD • Env-Adjusted GCA/SCA • Full G×E H² • Check-Based CV% • Non-Overlapping 3× HD Charts</p>
+        <p>Pooled ANOVA • LSD/CD (5%) • Env-Adjusted GCA/SCA • Full G×E H² • Check-Based CV% • Non-Overlapping 3× HD Charts</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -332,181 +324,148 @@ def render_ranking_chart(
 
 
 # ==========================================
-# POOLED ANOVA + LSD / CD HELPER
+# POOLED ANOVA + LSD / CD (5%) HELPER
 # ==========================================
-def sig_stars(p):
-  if pd.isna(p):
-    return "—"
-  if p < 0.001:
-    return "***"
-  if p < 0.01:
-    return "**"
-  if p < 0.05:
-    return "*"
-  return "ns"
+def compute_pooled_anova(df_in, geno_col, env_col, trait_col, n_reps, var_e_plot):
+  vals = df_in[trait_col].dropna().values
+  n_total = len(vals)
+  n_g = df_in[geno_col].nunique()
+  n_e = df_in[env_col].nunique()
+  if n_g < 2 or n_total < 4:
+    return pd.DataFrame(), {}
 
+  gm = float(np.mean(vals))
+  ss_total = float(np.sum((vals - gm) ** 2))
 
-def compute_pooled_anova(df_in, geno_col, env_col, trait_col, var_e_plot, n_reps):
-  d = df_in[[geno_col, env_col, trait_col]].dropna().copy()
-  N = len(d)
-  gm = float(d[trait_col].mean())
-  n_g = d[geno_col].nunique()
-  n_e = d[env_col].nunique()
-  ss_tot = float(((d[trait_col] - gm) ** 2).sum())
-
-  g_grp = d.groupby(geno_col)[trait_col].agg(["count", "mean"])
-  ss_g = float((g_grp["count"] * (g_grp["mean"] - gm) ** 2).sum())
+  g_stats = df_in.groupby(geno_col)[trait_col].agg(["count", "mean"])
+  ss_g = float(np.sum(g_stats["count"] * (g_stats["mean"] - gm) ** 2))
   df_g = max(1, n_g - 1)
   ms_g = ss_g / df_g
 
+  rows = []
   if n_e >= 2:
-    e_grp = d.groupby(env_col)[trait_col].agg(["count", "mean"])
-    ss_e = float((e_grp["count"] * (e_grp["mean"] - gm) ** 2).sum())
+    e_stats = df_in.groupby(env_col)[trait_col].agg(["count", "mean"])
+    ss_e = float(np.sum(e_stats["count"] * (e_stats["mean"] - gm) ** 2))
     df_e = max(1, n_e - 1)
     ms_e = ss_e / df_e
 
-    ge_grp = d.groupby([geno_col, env_col])[trait_col].agg(["count", "mean"])
-    ss_cells = float((ge_grp["count"] * (ge_grp["mean"] - gm) ** 2).sum())
-    ss_ge = max(0.0, ss_cells - ss_g - ss_e)
-    df_ge = max(1, len(ge_grp) - n_g - n_e + 1)
+    ge_stats = df_in.groupby([geno_col, env_col])[trait_col].agg(
+        ["count", "mean"]
+    )
+    ss_ge_total = float(
+        np.sum(ge_stats["count"] * (ge_stats["mean"] - gm) ** 2)
+    )
+    ss_ge = max(0.0, ss_ge_total - ss_g - ss_e)
+    df_ge = max(1, df_g * df_e)
     ms_ge = ss_ge / df_ge
 
-    df_err = N - len(ge_grp)
-    if df_err > 0:
-      ss_err = max(0.0, ss_tot - ss_cells)
-      ms_err = ss_err / df_err
-      err_label = "Residual / Plot Error"
-      f_ge = (ms_ge / ms_err) if ms_err > 0 else np.nan
-      p_ge = (
-          float(1 - f_dist.cdf(f_ge, df_ge, df_err))
-          if pd.notna(f_ge)
-          else np.nan
-      )
-      denom_g = ms_ge if (pd.notna(p_ge) and p_ge < 0.05) else ms_err
-      denom_df = df_ge if (pd.notna(p_ge) and p_ge < 0.05) else df_err
-    else:
-      df_err = df_ge
-      ss_err = ss_ge
-      ms_err = ms_ge if ms_ge > 0 else var_e_plot
-      err_label = "G×E (Unreplicated Error)"
-      f_ge, p_ge = np.nan, np.nan
-      denom_g, denom_df = ms_err, df_err
+    ss_err = max(0.0, ss_total - ss_g - ss_e - ss_ge)
+    df_err = max(1, n_total - len(ge_stats))
+    ms_err = (ss_err / df_err) if ss_err > 0 else float(var_e_plot)
 
-    f_g = (ms_g / denom_g) if denom_g > 0 else np.nan
+    f_e = ms_e / ms_err if ms_err > 0 else np.nan
+    p_e = 1 - f_dist.cdf(f_e, df_e, df_err) if pd.notna(f_e) else np.nan
+    f_g = ms_g / ms_ge if ms_ge > 0 else (ms_g / ms_err if ms_err > 0 else np.nan)
     p_g = (
-        float(1 - f_dist.cdf(f_g, df_g, denom_df))
+        1 - f_dist.cdf(f_g, df_g, df_ge if ms_ge > 0 else df_err)
         if pd.notna(f_g)
         else np.nan
     )
-    f_e = (ms_e / denom_g) if denom_g > 0 else np.nan
-    p_e = (
-        float(1 - f_dist.cdf(f_e, df_e, denom_df))
-        if pd.notna(f_e)
-        else np.nan
-    )
+    f_ge = ms_ge / ms_err if ms_err > 0 else np.nan
+    p_ge = 1 - f_dist.cdf(f_ge, df_ge, df_err) if pd.notna(f_ge) else np.nan
 
     rows = [
         {
-            "Source": "Environments (E)",
+            "Source": "Environment (E)",
             "DF": df_e,
             "SS": round(ss_e, 3),
             "MS": round(ms_e, 3),
-            "F_value": round(f_e, 3) if pd.notna(f_e) else np.nan,
-            "p_value": round(p_e, 4) if pd.notna(p_e) else np.nan,
-            "Sig": sig_stars(p_e),
+            "F_Value": round(f_e, 3) if pd.notna(f_e) else np.nan,
+            "p_Value": round(p_e, 5) if pd.notna(p_e) else np.nan,
+            "Sig": (
+                "***"
+                if pd.notna(p_e) and p_e < 0.001
+                else ("**" if pd.notna(p_e) and p_e < 0.01 else ("*" if pd.notna(p_e) and p_e < 0.05 else "ns"))
+            ),
         },
         {
-            "Source": "Genotypes (G)",
+            "Source": "Genotype (G)",
             "DF": df_g,
             "SS": round(ss_g, 3),
             "MS": round(ms_g, 3),
-            "F_value": round(f_g, 3) if pd.notna(f_g) else np.nan,
-            "p_value": round(p_g, 4) if pd.notna(p_g) else np.nan,
-            "Sig": sig_stars(p_g),
+            "F_Value": round(f_g, 3) if pd.notna(f_g) else np.nan,
+            "p_Value": round(p_g, 5) if pd.notna(p_g) else np.nan,
+            "Sig": (
+                "***"
+                if pd.notna(p_g) and p_g < 0.001
+                else ("**" if pd.notna(p_g) and p_g < 0.01 else ("*" if pd.notna(p_g) and p_g < 0.05 else "ns"))
+            ),
         },
         {
-            "Source": "G×E Interaction",
+            "Source": "G × E Interaction",
             "DF": df_ge,
             "SS": round(ss_ge, 3),
             "MS": round(ms_ge, 3),
-            "F_value": round(f_ge, 3) if pd.notna(f_ge) else np.nan,
-            "p_value": round(p_ge, 4) if pd.notna(p_ge) else np.nan,
-            "Sig": sig_stars(p_ge),
+            "F_Value": round(f_ge, 3) if pd.notna(f_ge) else np.nan,
+            "p_Value": round(p_ge, 5) if pd.notna(p_ge) else np.nan,
+            "Sig": (
+                "***"
+                if pd.notna(p_ge) and p_ge < 0.001
+                else ("**" if pd.notna(p_ge) and p_ge < 0.01 else ("*" if pd.notna(p_ge) and p_ge < 0.05 else "ns"))
+            ),
         },
         {
-            "Source": err_label,
+            "Source": "Error (Residual)",
             "DF": df_err,
             "SS": round(ss_err, 3),
             "MS": round(ms_err, 3),
-            "F_value": np.nan,
-            "p_value": np.nan,
-            "Sig": "—",
-        },
-        {
-            "Source": "Total",
-            "DF": max(1, N - 1),
-            "SS": round(ss_tot, 3),
-            "MS": np.nan,
-            "F_value": np.nan,
-            "p_value": np.nan,
-            "Sig": "—",
+            "F_Value": np.nan,
+            "p_Value": np.nan,
+            "Sig": "",
         },
     ]
-    eff_r = max(1, n_reps * n_e)
+    r_eff = max(1, n_reps * n_e)
   else:
-    df_err = N - n_g
-    ss_err = max(0.0, ss_tot - ss_g)
-    ms_err = (ss_err / df_err) if df_err > 0 else var_e_plot
-    f_g = (ms_g / ms_err) if (df_err > 0 and ms_err > 0) else np.nan
-    p_g = (
-        float(1 - f_dist.cdf(f_g, df_g, df_err))
-        if pd.notna(f_g) and df_err > 0
-        else np.nan
-    )
+    ss_err = max(0.0, ss_total - ss_g)
+    df_err = max(1, n_total - n_g)
+    ms_err = (ss_err / df_err) if ss_err > 0 else float(var_e_plot)
+    f_g = ms_g / ms_err if ms_err > 0 else np.nan
+    p_g = 1 - f_dist.cdf(f_g, df_g, df_err) if pd.notna(f_g) else np.nan
     rows = [
         {
-            "Source": "Genotypes (G)",
+            "Source": "Genotype (G)",
             "DF": df_g,
             "SS": round(ss_g, 3),
             "MS": round(ms_g, 3),
-            "F_value": round(f_g, 3) if pd.notna(f_g) else np.nan,
-            "p_value": round(p_g, 4) if pd.notna(p_g) else np.nan,
-            "Sig": sig_stars(p_g),
+            "F_Value": round(f_g, 3) if pd.notna(f_g) else np.nan,
+            "p_Value": round(p_g, 5) if pd.notna(p_g) else np.nan,
+            "Sig": (
+                "***"
+                if pd.notna(p_g) and p_g < 0.001
+                else ("**" if pd.notna(p_g) and p_g < 0.01 else ("*" if pd.notna(p_g) and p_g < 0.05 else "ns"))
+            ),
         },
         {
-            "Source": "Residual / Plot Error",
-            "DF": max(0, df_err),
+            "Source": "Error (Residual)",
+            "DF": df_err,
             "SS": round(ss_err, 3),
             "MS": round(ms_err, 3),
-            "F_value": np.nan,
-            "p_value": np.nan,
-            "Sig": "—",
-        },
-        {
-            "Source": "Total",
-            "DF": max(1, N - 1),
-            "SS": round(ss_tot, 3),
-            "MS": np.nan,
-            "F_value": np.nan,
-            "p_value": np.nan,
-            "Sig": "—",
+            "F_Value": np.nan,
+            "p_Value": np.nan,
+            "Sig": "",
         },
     ]
-    eff_r = max(1, n_reps)
+    r_eff = max(1, n_reps)
 
-  sem = np.sqrt(ms_err / eff_r) if ms_err > 0 else np.nan
-  sed = np.sqrt(2 * ms_err / eff_r) if ms_err > 0 else np.nan
-  t05 = float(t_dist.ppf(0.975, df_err)) if df_err > 0 else np.nan
-  t01 = float(t_dist.ppf(0.995, df_err)) if df_err > 0 else np.nan
-  lsd_5 = sed * t05 if pd.notna(sed) and pd.notna(t05) else np.nan
-  lsd_1 = sed * t01 if pd.notna(sed) and pd.notna(t01) else np.nan
-
+  sem = np.sqrt(ms_err / r_eff) if ms_err > 0 else 0.0
+  sed = np.sqrt(2 * ms_err / r_eff) if ms_err > 0 else 0.0
+  t_crit = float(t_dist.ppf(0.975, df_err))
+  lsd_5 = t_crit * sed
   return pd.DataFrame(rows), {
       "SEm": sem,
       "SEd": sed,
+      "LSD_5%": lsd_5,
       "CD_5%": lsd_5,
-      "CD_1%": lsd_1,
-      "DF_Error": df_err,
   }
 
 
@@ -744,6 +703,7 @@ if uploaded_file is not None:
       st.error(f"❌ No valid numeric rows found for `{primary_trait}`.")
       st.stop()
 
+    # AUTO-DETECT REPLICATIONS
     detected_reps = max(
         1,
         int(
@@ -765,6 +725,9 @@ if uploaded_file is not None:
         else detected_reps
     )
 
+    # ====================================================
+    # LOCATION FILTER + SELECTIVE TRANSFORMATION / NORMALIZATION
+    # ====================================================
     st.sidebar.header("📏 Location Filter & Transformation")
     all_locs = sorted(raw_clean_df[env_col].unique().tolist(), key=str)
     loc_scope = st.sidebar.radio(
@@ -835,7 +798,8 @@ if uploaded_file is not None:
       st.warning(
           f"⚠️ **Scale-Mismatch Guardrail:** Combining **{len(locs_to_normalize)} "
           f"transformed location(s)** (`{norm_mode}`) with **{len(chosen_locs) - len(locs_to_normalize)} "
-          f"Raw location(s)**. Transform **all** selected locations together or keep **all** Raw for valid GGE/GCA."
+          f"Raw location(s)** in the same multi-location table. Transform **all** selected locations "
+          f"together or keep **all** Raw for valid GGE, WAASBY, and GCA/SCA comparisons."
       )
 
     all_entries_sorted = sorted(
@@ -863,7 +827,7 @@ if uploaded_file is not None:
     ].copy()
 
     # ====================================================
-    # FULL MULTI-LOCATION HERITABILITY (H²) WITH SINGLE-LOC GUARDRAIL
+    # FULL MULTI-LOCATION HERITABILITY (H²) + SINGLE-LOC SAFEGUARD
     # ====================================================
     entry_stats = (
         clean_df.groupby(genotype_col)[primary_trait]
@@ -884,7 +848,7 @@ if uploaded_file is not None:
         if len(cg) >= 2:
           chk_error_vars.append(float(cg[primary_trait].var(ddof=1)))
 
-    h2_estimable = True
+    unreplicated_single_loc = False
     if chk_error_vars and n_reps_used == 1:
       var_e_plot = float(np.mean(chk_error_vars))
       error_source = "Replicated Checks (1-Rep Augmented)"
@@ -896,13 +860,14 @@ if uploaded_file is not None:
       if rep_vars:
         var_e_plot = float(np.mean(rep_vars))
         error_source = "Within-Location Replications"
-      elif n_envs >= 2:
-        var_e_plot = float((entry_stats["SD"] ** 2).mean())
-        error_source = "Between-Env SD (Unreplicated Fallback)"
       else:
-        var_e_plot = 0.0
-        h2_estimable = False
-        error_source = "N/A (Single-Loc, 1-Rep, No Checks)"
+        if n_envs == 1:
+          var_e_plot = 0.0
+          unreplicated_single_loc = True
+          error_source = "None (1-Loc, 1-Rep, No Rep Checks)"
+        else:
+          var_e_plot = float((entry_stats["SD"] ** 2).mean())
+          error_source = "Between-Env SD (Unreplicated Fallback)"
 
     if n_envs >= 2:
       ge_piv = clean_df.pivot_table(
@@ -941,49 +906,32 @@ if uploaded_file is not None:
       var_p_entry = (
           float(entry_stats["Mean"].var()) if len(entry_stats) > 1 else 0.0
       )
-      var_g = (
-          max(0.0, var_p_entry - (var_e_plot / max(1, n_reps_used)))
-          if h2_estimable
-          else np.nan
-      )
+      var_g = max(0.0, var_p_entry - (var_e_plot / max(1, n_reps_used)))
 
     var_p = (
         var_g
         + (var_ge / n_envs)
         + (var_e_plot / max(1, n_reps_used * n_envs))
-        if h2_estimable
-        else np.nan
     )
-    h2_broad = (
-        (var_g / var_p) if h2_estimable and pd.notna(var_p) and var_p > 0 else np.nan
-    )
+    h2_broad = (var_g / var_p) if (var_p > 0 and not unreplicated_single_loc) else 0.0
+    h2_display = "N/A (r=1)" if unreplicated_single_loc else f"{h2_broad:.3f}"
+
     gcv_pct = (
         (np.sqrt(var_g) / abs(grand_mean) * 100)
-        if h2_estimable and pd.notna(var_g) and abs(grand_mean) > 1e-6
-        else np.nan
+        if abs(grand_mean) > 1e-6
+        else 0.0
     )
     pcv_pct = (
         (np.sqrt(var_p) / abs(grand_mean) * 100)
-        if h2_estimable and pd.notna(var_p) and abs(grand_mean) > 1e-6
-        else np.nan
+        if abs(grand_mean) > 1e-6
+        else 0.0
     )
-    ga_val = (
-        2.06 * np.sqrt(var_p) * h2_broad
-        if h2_estimable and pd.notna(h2_broad)
-        else np.nan
-    )
+    ga_val = 2.06 * np.sqrt(var_p) * h2_broad
     gam_pct = (
-        (ga_val / abs(grand_mean) * 100)
-        if pd.notna(ga_val) and abs(grand_mean) > 1e-6
-        else np.nan
+        (ga_val / abs(grand_mean) * 100) if abs(grand_mean) > 1e-6 else 0.0
     )
-    h2_shrink = h2_broad if pd.notna(h2_broad) else 1.0
-    entry_stats["BLUP"] = grand_mean + h2_shrink * (
+    entry_stats["BLUP"] = grand_mean + h2_broad * (
         entry_stats["Mean"] - grand_mean
-    )
-
-    anova_df, lsd_info = compute_pooled_anova(
-        clean_df, genotype_col, env_col, primary_trait, var_e_plot, n_reps_used
     )
 
     best_check_val = grand_mean
@@ -993,6 +941,11 @@ if uploaded_file is not None:
       if not chk_df.empty:
         best_check_val = float(chk_df["Mean"].max())
         best_check_name = str(chk_df.loc[chk_df["Mean"].idxmax(), genotype_col])
+
+    # Pooled ANOVA + LSD/CD (5%)
+    anova_df, lsd_info = compute_pooled_anova(
+        clean_df, genotype_col, env_col, primary_trait, n_reps_used, var_e_plot
+    )
 
     sheet_label = f" | Sheet: **{selected_sheet}**" if selected_sheet else ""
     short_norm = (
@@ -1023,8 +976,8 @@ if uploaded_file is not None:
     m2.metric("Entries", clean_df[genotype_col].nunique())
     m3.metric("Environments", n_envs)
     m4.metric("Replications (r)", n_reps_used)
-    m5.metric("Full G×E H²", f"{h2_broad:.3f}" if pd.notna(h2_broad) else "N/A")
-    m6.metric("GAM% (i=5%)", f"{gam_pct:.1f}%" if pd.notna(gam_pct) else "N/A")
+    m5.metric("Full G×E H²", h2_display)
+    m6.metric("GAM% (i=5%)", "N/A" if unreplicated_single_loc else f"{gam_pct:.1f}%")
 
     (
         tab1,
@@ -1040,7 +993,7 @@ if uploaded_file is not None:
         tab11,
         tab12,
     ) = st.tabs([
-        "📊 ANOVA, LSD, CV% & H²",
+        "📊 Normality, ANOVA & H²",
         "🏆 Yield Adv. (5 Checks)",
         "⚖️ WAASBY Stability",
         "🎯 MGIDI Multi-Trait",
@@ -1054,31 +1007,34 @@ if uploaded_file is not None:
         "📄 Complete Final Report",
     ])
 
+    uploaded_img_names = []
+
     # ====================================================
-    # TAB 1: POOLED ANOVA, LSD/CD, LOCATION CV% & FULL H²
+    # TAB 1: NORMALITY, CV%, POOLED ANOVA, LSD/CD & H²
     # ====================================================
     with tab1:
       st.subheader(
-          f"📊 Pooled ANOVA, LSD/CD (5% & 1%), Location CV% & Full G×E"
+          f"📊 Individual Location CV%, Pooled ANOVA, LSD/CD (5%) & Full G×E"
           f" Heritability (H²): {primary_trait}"
       )
       gp1, gp2, gp3, gp4, gp5, gp6 = st.columns(6)
-      gp1.metric("σ²G (Genotypic)", f"{var_g:.4f}" if pd.notna(var_g) else "N/A")
+      gp1.metric("σ²G (Genotypic)", f"{var_g:.4f}")
       gp2.metric("σ²GE (G×E)", f"{var_ge:.4f}")
       gp3.metric("σ²E (Plot Error)", f"{var_e_plot:.4f}")
-      gp4.metric("GCV (%)", f"{gcv_pct:.2f}%" if pd.notna(gcv_pct) else "N/A")
-      gp5.metric("PCV (%)", f"{pcv_pct:.2f}%" if pd.notna(pcv_pct) else "N/A")
-      gp6.metric("Entry-Mean H²", f"{h2_broad:.3f}" if pd.notna(h2_broad) else "N/A")
+      gp4.metric("GCV (%)", f"{gcv_pct:.2f}%")
+      gp5.metric("PCV (%)", f"{pcv_pct:.2f}%")
+      gp6.metric("Entry-Mean H²", h2_display)
 
-      st.markdown("#### 📋 Pooled ANOVA Table & Critical Difference (LSD/CD)")
-      ls1, ls2, ls3, ls4 = st.columns(4)
-      ls1.metric("SE(m)", f"{lsd_info['SEm']:.3f}" if pd.notna(lsd_info["SEm"]) else "N/A")
-      ls2.metric("SE(d)", f"{lsd_info['SEd']:.3f}" if pd.notna(lsd_info["SEd"]) else "N/A")
-      ls3.metric("LSD / CD (5%)", f"{lsd_info['CD_5%']:.3f}" if pd.notna(lsd_info["CD_5%"]) else "N/A")
-      ls4.metric("LSD / CD (1%)", f"{lsd_info['CD_1%']:.3f}" if pd.notna(lsd_info["CD_1%"]) else "N/A")
-      st.dataframe(anova_df, use_container_width=True)
+      if not anova_df.empty:
+        st.markdown("**📋 Pooled ANOVA Table & Critical Difference (5%)**")
+        a_col1, a_col2 = st.columns([2.2, 1])
+        with a_col1:
+          st.dataframe(anova_df, use_container_width=True)
+        with a_col2:
+          st.metric("SEm (±)", f"{lsd_info.get('SEm', 0):.3f}")
+          st.metric("SEd (±)", f"{lsd_info.get('SEd', 0):.3f}")
+          st.metric("LSD / CD (5%)", f"{lsd_info.get('CD_5%', 0):.3f}")
 
-      st.markdown("#### 📍 Individual Location Normality, CV% & Check-Based CV%")
       loc_rows = []
       for loc, g in clean_df.groupby(env_col):
         vals = g[primary_trait].dropna().values
@@ -1128,7 +1084,9 @@ if uploaded_file is not None:
           r_l = max(1, g[rep_col].nunique())
           vg_l = max(0.0, vp_l - ve_l / r_l)
           h2_l = (
-              (vg_l / (vg_l + ve_l / r_l)) if (vg_l + ve_l / r_l) > 0 else np.nan
+              (vg_l / (vg_l + ve_l / r_l))
+              if (vg_l + ve_l / r_l) > 0 and (r_l >= 2 or chk_loc_vars)
+              else np.nan
           )
           eval_cv = check_cv_pct if pd.notna(check_cv_pct) else cv_pct
           if pd.isna(eval_cv):
@@ -1226,19 +1184,20 @@ if uploaded_file is not None:
             )
           else:
             max_cv = 20.0
-          fig_cv_h2.add_trace(
-              go.Scatter(
-                  x=loc_cv_df["Location"],
-                  y=loc_cv_df["H2_Loc"],
-                  name="Heritability (H²)",
-                  yaxis="y2",
-                  mode="lines+markers+text",
-                  line=dict(color="#2e7d32", width=3.2),
-                  marker=dict(size=11, color="#2e7d32"),
-                  text=loc_cv_df["H2_Loc"].round(2),
-                  textposition="top center",
-              )
-          )
+          if loc_cv_df["H2_Loc"].notna().any():
+            fig_cv_h2.add_trace(
+                go.Scatter(
+                    x=loc_cv_df["Location"],
+                    y=loc_cv_df["H2_Loc"],
+                    name="Heritability (H²)",
+                    yaxis="y2",
+                    mode="lines+markers+text",
+                    line=dict(color="#2e7d32", width=3.2),
+                    marker=dict(size=11, color="#2e7d32"),
+                    text=loc_cv_df["H2_Loc"].round(2),
+                    textposition="top center",
+                )
+            )
           apply_pro_style(
               fig_cv_h2,
               title=f"CV% vs. Heritability (H²) — {norm_summary}",
@@ -1410,13 +1369,13 @@ if uploaded_file is not None:
       n_sel = max(1, int(len(entry_stats) * sel_frac / 100))
       top_mean = entry_stats.nlargest(n_sel, "Mean")["Mean"].mean()
       sel_diff = top_mean - grand_mean
-      gen_gain = h2_broad * sel_diff if pd.notna(h2_broad) else np.nan
+      gen_gain = h2_broad * sel_diff
 
       k1, k2, k3, k4 = st.columns(4)
-      k1.metric("Full G×E H²", f"{h2_broad:.3f}" if pd.notna(h2_broad) else "N/A")
+      k1.metric("Full G×E H²", h2_display)
       k2.metric("Grand Mean", f"{grand_mean:.3f}")
       k3.metric(f"Selection Diff. (Top {sel_frac}%)", f"{sel_diff:.3f}")
-      k4.metric("Expected Genetic Gain (ΔG)", f"{gen_gain:.3f}" if pd.notna(gen_gain) else "N/A")
+      k4.metric("Expected Genetic Gain (ΔG)", f"{gen_gain:.3f}")
 
       top_sub = entry_stats.sort_values("Mean", ascending=False).head(top_n_chk)
       t2_view = st.radio(
@@ -1706,36 +1665,79 @@ if uploaded_file is not None:
         st.info("Select ≥ 2 traits in the sidebar to compute MGIDI.")
 
     # ====================================================
-    # TAB 5: ENVIRONMENT-ADJUSTED (UNBALANCED-SAFE) GCA / SCA
+    # TAB 5: GCA / SCA WITH ENV-ADJUSTED OPTION
     # ====================================================
     with tab5:
       st.subheader(
-          f"🧬 Environment-Adjusted Parental GCA/SCA (Unbalanced-Safe, vs"
+          f"🧬 Parental GCA/SCA — Non-Overlapping High-Clarity Charts (vs"
           f" {best_check_name})"
       )
       if lt_valid_df.empty:
         st.warning("⚠️ No valid Line × Tester crosses found.")
       else:
-        top_n_gca = st.slider(
-            "Select Top N Parents (Tab 5):", 5, 60, 15, step=5, key="slider_t5"
-        )
-        overall_lt = float(lt_valid_df[primary_trait].mean())
-        env_means_lt = lt_valid_df.groupby(env_col)[primary_trait].transform("mean")
-        lt_valid_df["_adj_trait"] = lt_valid_df[primary_trait] - env_means_lt + overall_lt
+        g5_c1, g5_c2 = st.columns([2, 1.4])
+        with g5_c1:
+          top_n_gca = st.slider(
+              "Select Top N Parents (Tab 5):", 5, 60, 15, step=5, key="slider_t5"
+          )
+        with g5_c2:
+          gca_method = st.radio(
+              "GCA Calculation Method:",
+              [
+                  "Env-Adjusted (Unbalanced-Safe)",
+                  "Simple Group Mean (Balanced)",
+              ],
+              horizontal=False,
+          )
 
-        gca_f = (
-            lt_valid_df.groupby(line_col)
-            .agg(
-                N_Crosses=(tester_col, "nunique"),
-                Mean_Yield=(primary_trait, "mean"),
-                Env_Adj_Mean=("_adj_trait", "mean"),
-            )
-            .reset_index()
-        )
-        gca_f["GCA_Female"] = gca_f["Env_Adj_Mean"] - overall_lt
+        overall_lt = float(lt_valid_df[primary_trait].mean())
+        if gca_method == "Env-Adjusted (Unbalanced-Safe)":
+          lt_work = lt_valid_df.copy()
+          lt_work["_env_mean"] = lt_work.groupby(env_col)[
+              primary_trait
+          ].transform("mean")
+          lt_work["_dev"] = lt_work[primary_trait] - lt_work["_env_mean"]
+          gca_f = (
+              lt_work.groupby(line_col)
+              .agg(
+                  N_Crosses=(tester_col, "nunique"),
+                  Mean_Yield=(primary_trait, "mean"),
+                  GCA_Female=("_dev", "mean"),
+              )
+              .reset_index()
+          )
+          gca_m = (
+              lt_work.groupby(tester_col)
+              .agg(
+                  N_Crosses=(line_col, "nunique"),
+                  Mean_Yield=(primary_trait, "mean"),
+                  GCA_Male=("_dev", "mean"),
+              )
+              .reset_index()
+          )
+        else:
+          gca_f = (
+              lt_valid_df.groupby(line_col)
+              .agg(
+                  N_Crosses=(tester_col, "nunique"),
+                  Mean_Yield=(primary_trait, "mean"),
+              )
+              .reset_index()
+          )
+          gca_f["GCA_Female"] = gca_f["Mean_Yield"] - overall_lt
+          gca_m = (
+              lt_valid_df.groupby(tester_col)
+              .agg(
+                  N_Crosses=(line_col, "nunique"),
+                  Mean_Yield=(primary_trait, "mean"),
+              )
+              .reset_index()
+          )
+          gca_m["GCA_Male"] = gca_m["Mean_Yield"] - overall_lt
+
         gca_f["EBV_Female"] = overall_lt + 2 * gca_f["GCA_Female"]
         gca_f["Pct_Adv"] = (
-            (gca_f["Env_Adj_Mean"] - best_check_val) / abs(best_check_val) * 100
+            (gca_f["Mean_Yield"] - best_check_val) / abs(best_check_val) * 100
             if abs(best_check_val) > 1e-6
             else 0.0
         )
@@ -1747,19 +1749,9 @@ if uploaded_file is not None:
             axis=1,
         )
 
-        gca_m = (
-            lt_valid_df.groupby(tester_col)
-            .agg(
-                N_Crosses=(line_col, "nunique"),
-                Mean_Yield=(primary_trait, "mean"),
-                Env_Adj_Mean=("_adj_trait", "mean"),
-            )
-            .reset_index()
-        )
-        gca_m["GCA_Male"] = gca_m["Env_Adj_Mean"] - overall_lt
         gca_m["EBV_Male"] = overall_lt + 2 * gca_m["GCA_Male"]
         gca_m["Pct_Adv"] = (
-            (gca_m["Env_Adj_Mean"] - best_check_val) / abs(best_check_val) * 100
+            (gca_m["Mean_Yield"] - best_check_val) / abs(best_check_val) * 100
             if abs(best_check_val) > 1e-6
             else 0.0
         )
@@ -1773,11 +1765,10 @@ if uploaded_file is not None:
 
         cross_df = (
             lt_valid_df.groupby([line_col, tester_col, genotype_col])[
-                "_adj_trait"
+                primary_trait
             ]
             .mean()
             .reset_index()
-            .rename(columns={"_adj_trait": primary_trait})
             .merge(
                 gca_f[[line_col, "GCA_Female", "N_Crosses"]].rename(
                     columns={"N_Crosses": "Line_Crosses"}
@@ -1820,7 +1811,7 @@ if uploaded_file is not None:
                 gf_top,
                 x_col="GCA_Female",
                 y_col=line_col,
-                title=f"Top {top_n_gca} Female Line GCA — Env-Adjusted ({norm_summary})",
+                title=f"Top {top_n_gca} Female Line GCA ({gca_method})",
                 style=global_chart_style,
                 color_col="Status",
                 color_seq=["#2e7d32", "#c62828"],
@@ -1840,7 +1831,7 @@ if uploaded_file is not None:
                 gm_top,
                 x_col="GCA_Male",
                 y_col=tester_col,
-                title=f"Top {top_n_gca} Male Tester GCA — Env-Adjusted ({norm_summary})",
+                title=f"Top {top_n_gca} Male Tester GCA ({gca_method})",
                 style=global_chart_style,
                 color_col="Status",
                 color_seq=["#1565c0", "#ef6c00"],
@@ -1922,18 +1913,14 @@ if uploaded_file is not None:
           )
 
         mu_y = float(lt_valid_df[cp_yield_col].mean())
-        env_m_y = lt_valid_df.groupby(env_col)[cp_yield_col].transform("mean")
-        lt_adj_y = lt_valid_df[cp_yield_col] - env_m_y + mu_y
-        gca_l_y = lt_adj_y.groupby(lt_valid_df[line_col]).mean() - mu_y
-        gca_t_y = lt_adj_y.groupby(lt_valid_df[tester_col]).mean() - mu_y
+        gca_l_y = lt_valid_df.groupby(line_col)[cp_yield_col].mean() - mu_y
+        gca_t_y = lt_valid_df.groupby(tester_col)[cp_yield_col].mean() - mu_y
 
         has_dff = cp_dff_col != "None"
         if has_dff:
           mu_d = float(lt_valid_df[cp_dff_col].mean())
-          env_m_d = lt_valid_df.groupby(env_col)[cp_dff_col].transform("mean")
-          lt_adj_d = lt_valid_df[cp_dff_col] - env_m_d + mu_d
-          gca_l_d = lt_adj_d.groupby(lt_valid_df[line_col]).mean() - mu_d
-          gca_t_d = lt_adj_d.groupby(lt_valid_df[tester_col]).mean() - mu_d
+          gca_l_d = lt_valid_df.groupby(line_col)[cp_dff_col].mean() - mu_d
+          gca_t_d = lt_valid_df.groupby(tester_col)[cp_dff_col].mean() - mu_d
 
         chk_y_val = mu_y
         if selected_checks:
@@ -2168,7 +2155,7 @@ if uploaded_file is not None:
           show_geno_labels = st.checkbox(
               "Show Genotype Text Labels on Biplot",
               value=(top_n_gge <= 20),
-              help="Uncheck when displaying 25+ entries so labels never overlap (full names still appear on hover).",
+              help="Uncheck when displaying 25+ entries so labels never overlap.",
           )
 
         top_names = (
@@ -2652,6 +2639,7 @@ if uploaded_file is not None:
       )
       if uploaded_imgs:
         for img_file in uploaded_imgs:
+          uploaded_img_names.append(img_file.name)
           st.image(img_file, caption=img_file.name, use_container_width=True)
       else:
         st.info("Upload one or more PNG/JPG images above to display them here.")
@@ -2667,12 +2655,9 @@ if uploaded_file is not None:
       top_entry_val = entry_stats.sort_values("Mean", ascending=False).iloc[0][
           "Mean"
       ]
-      h2_str = f"{h2_broad:.3f}" if pd.notna(h2_broad) else "N/A (1-Rep, No Checks)"
-      gcv_str = f"{gcv_pct:.2f}%" if pd.notna(gcv_pct) else "N/A"
-      pcv_str = f"{pcv_pct:.2f}%" if pd.notna(pcv_pct) else "N/A"
-      gam_str = f"{gam_pct:.2f}%" if pd.notna(gam_pct) else "N/A"
-      cd5_str = f"{lsd_info['CD_5%']:.3f}" if pd.notna(lsd_info["CD_5%"]) else "N/A"
-      cd1_str = f"{lsd_info['CD_1%']:.3f}" if pd.notna(lsd_info["CD_1%"]) else "N/A"
+      img_note = (
+          ", ".join(uploaded_img_names) if uploaded_img_names else "None uploaded"
+      )
 
       report_md = f"""# Predictive Breeding & Trial Analysis Report
 **Dataset:** `{uploaded_file.name}` {f"| **Sheet:** `{selected_sheet}`" if selected_sheet else ""}
@@ -2681,19 +2666,20 @@ if uploaded_file is not None:
 
 ---
 
-## 1. Full Multi-Location Genetic Parameters, LSD/CD & Heritability
+## 1. Full Multi-Location Genetic Parameters & Critical Difference
 * **Total Observations:** {len(clean_df)} | **Entries:** {clean_df[genotype_col].nunique()} | **Environments:** {n_envs}
 * **Grand Mean:** {grand_mean:.3f}
-* **Genotypic Variance (σ²G):** {f"{var_g:.4f}" if pd.notna(var_g) else "N/A"} | **G×E Variance (σ²GE):** {var_ge:.4f} | **Plot Error (σ²E):** {var_e_plot:.4f}
-* **GCV (%):** {gcv_str} | **PCV (%):** {pcv_str}
-* **Broad-Sense Heritability (Full G×E Entry-Mean H²):** {h2_str}
-* **Genetic Advance as % of Mean (GAM%, i=5%):** {gam_str}
-* **Critical Difference — LSD/CD (5%):** {cd5_str} | **LSD/CD (1%):** {cd1_str}
+* **Genotypic Variance (σ²G):** {var_g:.4f} | **G×E Variance (σ²GE):** {var_ge:.4f} | **Plot Error (σ²E):** {var_e_plot:.4f}
+* **GCV (%):** {gcv_pct:.2f}% | **PCV (%):** {pcv_pct:.2f}%
+* **Broad-Sense Heritability (Full G×E Entry-Mean H²):** {h2_display}
+* **Genetic Advance as % of Mean (GAM%, i=5%):** {"N/A" if unreplicated_single_loc else f"{gam_pct:.2f}%"}
+* **SEm (±):** {lsd_info.get('SEm', 0):.3f} | **SEd (±):** {lsd_info.get('SEd', 0):.3f} | **LSD / CD (5%):** {lsd_info.get('CD_5%', 0):.3f}
 
 ## 2. Top Performing Entry & Multi-Check Comparison
 * **Top Overall Entry:** **{top_entry_name}** (Mean: **{top_entry_val:.3f}**)
 * **Selected Checks ({len(selected_checks)}):** {", ".join(selected_checks) if selected_checks else "None selected"}
 * **Best Check Benchmark:** **{best_check_name}** ({best_check_val:.3f})
+* **Attached Custom Gallery Figures (Tab 11):** {img_note}
 """
       st.markdown(report_md)
 
@@ -2704,7 +2690,10 @@ if uploaded_file is not None:
           clean_df.to_excel(
               writer, sheet_name="Active_Transformed_Data", index=False
           )
-          anova_df.to_excel(writer, sheet_name="Pooled_ANOVA", index=False)
+          if not anova_df.empty:
+            anova_df.to_excel(
+                writer, sheet_name="Pooled_ANOVA_LSD_CD", index=False
+            )
           if "loc_cv_df" in locals():
             loc_cv_df.to_excel(
                 writer, sheet_name="Normality_CV_CheckCV_H2", index=False
