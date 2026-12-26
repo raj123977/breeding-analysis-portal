@@ -63,7 +63,7 @@ st.markdown(
     </style>
     <div class="hero-banner">
         <h1>🌾 Enterprise Predictive Breeding &amp; Trial Analysis Portal</h1>
-        <p>Log10 &amp; Square Root Transformations • Selective Location Normalization • Raw vs. Active CV% Verification • Synced 12-Tab Analysis • Multi-User Safe</p>
+        <p>Full G×E Heritability (H²) • Check-Based CV% (1-Rep Safe) • Log10 / Sqrt Transformations • Scale-Mismatch Guardrail • Synced 12-Tab Analysis</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -593,6 +593,19 @@ if uploaded_file is not None:
           gm = gm.where(gm.abs() > 1e-9, 1.0)
           clean_df.loc[norm_mask, t] = (sub[t] / gm) * 100.0
 
+    # SCALE-MISMATCH GUARDRAIL WARNING
+    is_mixed_scale = (
+        norm_mode != "Raw Data (Original)"
+        and 0 < len(locs_to_normalize) < len(chosen_locs)
+    )
+    if is_mixed_scale:
+      st.warning(
+          f"⚠️ **Scale-Mismatch Guardrail:** You are combining **{len(locs_to_normalize)} "
+          f"transformed location(s)** (`{norm_mode}`) with **{len(chosen_locs) - len(locs_to_normalize)} "
+          f"Raw location(s)** in the same multi-location table. For valid GGE, WAASBY, and GCA/SCA "
+          f"comparisons across sites, transform **all** selected locations together or keep **all** Raw."
+      )
+
     # Up to 5 Commercial Checks
     all_entries_sorted = sorted(
         clean_df[genotype_col].unique().tolist(), key=str
@@ -618,7 +631,9 @@ if uploaded_file is not None:
         & (clean_df[tester_col] != "CHECK_OR_UNKNOWN")
     ].copy()
 
-    # Global Entry Stats & Heritability (Computed on ACTIVE clean_df)
+    # ====================================================
+    # FULL MULTI-LOCATION HERITABILITY (H²) WITH G×E + CHECK ERROR
+    # ====================================================
     entry_stats = (
         clean_df.groupby(genotype_col)[primary_trait]
         .agg(["mean", "std", "count"])
@@ -630,13 +645,75 @@ if uploaded_file is not None:
 
     n_envs = max(1, clean_df[env_col].nunique())
     grand_mean = float(clean_df[primary_trait].mean())
-    var_p_entry = (
-        float(entry_stats["Mean"].var()) if len(entry_stats) > 1 else 0.0
+
+    # Estimate pure plot error (σ²E): use replicated checks if r=1 & checks repeat
+    chk_error_vars = []
+    if selected_checks:
+      chk_sub = clean_df[clean_df[genotype_col].isin(selected_checks)]
+      for (loc_k, chk_k), cg in chk_sub.groupby([env_col, genotype_col]):
+        if len(cg) >= 2:
+          chk_error_vars.append(float(cg[primary_trait].var(ddof=1)))
+
+    if chk_error_vars and n_reps_used == 1:
+      var_e_plot = float(np.mean(chk_error_vars))
+      error_source = "Replicated Checks (1-Rep Augmented)"
+    else:
+      rep_vars = []
+      for (loc_k, ent_k), eg in clean_df.groupby([env_col, genotype_col]):
+        if len(eg) >= 2:
+          rep_vars.append(float(eg[primary_trait].var(ddof=1)))
+      if rep_vars:
+        var_e_plot = float(np.mean(rep_vars))
+        error_source = "Within-Location Replications"
+      else:
+        var_e_plot = float((entry_stats["SD"] ** 2).mean())
+        error_source = "Between-Env SD (Unreplicated Fallback)"
+
+    # Separate G×E variance (σ²GE) when ≥ 2 environments
+    if n_envs >= 2:
+      ge_piv = clean_df.pivot_table(
+          index=genotype_col,
+          columns=env_col,
+          values=primary_trait,
+          aggfunc="mean",
+      )
+      if ge_piv.shape[0] >= 2 and ge_piv.shape[1] >= 2:
+        mat_ge = ge_piv.fillna(ge_piv.mean())
+        g_m_ge = mat_ge.mean(axis=1)
+        e_m_ge = mat_ge.mean(axis=0)
+        grand_ge = float(mat_ge.values.mean())
+        gxe_res = mat_ge.sub(g_m_ge, axis=0).sub(e_m_ge, axis=1) + grand_ge
+        ms_ge = float((gxe_res.values ** 2).sum()) / max(
+            1, (mat_ge.shape[0] - 1) * (mat_ge.shape[1] - 1)
+        )
+        var_ge = max(0.0, ms_ge - (var_e_plot / max(1, n_reps_used)))
+        var_p_entry = float(g_m_ge.var(ddof=1))
+        var_g = max(
+            0.0,
+            var_p_entry
+            - (var_ge / n_envs)
+            - (var_e_plot / max(1, n_reps_used * n_envs)),
+        )
+      else:
+        var_ge = 0.0
+        var_p_entry = (
+            float(entry_stats["Mean"].var()) if len(entry_stats) > 1 else 0.0
+        )
+        var_g = max(
+            0.0, var_p_entry - (var_e_plot / max(1, n_reps_used * n_envs))
+        )
+    else:
+      var_ge = 0.0
+      var_p_entry = (
+          float(entry_stats["Mean"].var()) if len(entry_stats) > 1 else 0.0
+      )
+      var_g = max(0.0, var_p_entry - (var_e_plot / max(1, n_reps_used)))
+
+    var_p = (
+        var_g
+        + (var_ge / n_envs)
+        + (var_e_plot / max(1, n_reps_used * n_envs))
     )
-    var_e_plot = float((entry_stats["SD"] ** 2).mean())
-    denom = max(1, n_reps_used * n_envs)
-    var_g = max(0.0, var_p_entry - (var_e_plot / denom))
-    var_p = var_g + (var_e_plot / denom)
     h2_broad = (var_g / var_p) if var_p > 0 else 0.0
     gcv_pct = (
         (np.sqrt(var_g) / abs(grand_mean) * 100)
@@ -680,12 +757,12 @@ if uploaded_file is not None:
       st.success(
           f"🧬 **GENOMIC + PHENOTYPIC MODE**{sheet_label} | Markers:"
           f" **{len(marker_cols)}** | Locations: **{len(chosen_locs)}** |"
-          f" Active Data: **{norm_summary}**"
+          f" Error Source: **{error_source}** | Active Data: **{norm_summary}**"
       )
     else:
       st.info(
           f"📊 **PHENOTYPIC-ONLY MODE**{sheet_label} | Locations:"
-          f" **{len(chosen_locs)}** | Auto-Reps: **{n_reps_used}** |"
+          f" **{len(chosen_locs)}** | Error Source: **{error_source}** |"
           f" Active Data: **{norm_summary}**"
       )
 
@@ -695,7 +772,7 @@ if uploaded_file is not None:
     m2.metric("Entries", clean_df[genotype_col].nunique())
     m3.metric("Environments", n_envs)
     m4.metric("Replications (r)", n_reps_used)
-    m5.metric("Heritability (H²)", f"{h2_broad:.2f}")
+    m5.metric("Full G×E H²", f"{h2_broad:.3f}")
     m6.metric("GAM% (i=5%)", f"{gam_pct:.1f}%")
 
     # Navigation Tabs (12 Total)
@@ -728,20 +805,20 @@ if uploaded_file is not None:
     ])
 
     # ====================================================
-    # TAB 1: INDIVIDUAL LOCATION CV% + SEPARATE CV% vs H²
-    # (INCLUDES Raw_CV% vs Active_CV% COMPARISON!)
+    # TAB 1: INDIVIDUAL LOCATION CV% + CHECK CV% + FULL H²
     # ====================================================
     with tab1:
       st.subheader(
-          f"📊 Individual Location CV%, CV% vs. Heritability (H²) &"
-          f" Normality: {primary_trait}"
+          f"📊 Individual Location CV%, Check-Based CV% & Full G×E"
+          f" Heritability (H²): {primary_trait}"
       )
-      gp1, gp2, gp3, gp4, gp5 = st.columns(5)
-      gp1.metric("Genotypic Var (σ²G)", f"{var_g:.4f}")
-      gp2.metric("Phenotypic Var (σ²P)", f"{var_p:.4f}")
-      gp3.metric("GCV (%)", f"{gcv_pct:.2f}%")
-      gp4.metric("PCV (%)", f"{pcv_pct:.2f}%")
-      gp5.metric("Entry-Mean H²", f"{h2_broad:.3f}")
+      gp1, gp2, gp3, gp4, gp5, gp6 = st.columns(6)
+      gp1.metric("σ²G (Genotypic)", f"{var_g:.4f}")
+      gp2.metric("σ²GE (G×E)", f"{var_ge:.4f}")
+      gp3.metric("σ²E (Plot Error)", f"{var_e_plot:.4f}")
+      gp4.metric("GCV (%)", f"{gcv_pct:.2f}%")
+      gp5.metric("PCV (%)", f"{pcv_pct:.2f}%")
+      gp6.metric("Entry-Mean H²", f"{h2_broad:.3f}")
 
       loc_rows = []
       for loc, g in clean_df.groupby(env_col):
@@ -768,20 +845,38 @@ if uploaded_file is not None:
           )
           data_status = short_norm if is_norm_loc else "Raw (Fixed)"
           cv_pct = (sd_v / abs(mean_v) * 100.0) if abs(mean_v) > 1e-6 else np.nan
+
+          # Check-based CV% for 1-rep / augmented designs
+          chk_loc_vars = []
+          if selected_checks:
+            c_loc = g[g[genotype_col].isin(selected_checks)]
+            for _, cg in c_loc.groupby(genotype_col):
+              if len(cg) >= 2:
+                chk_loc_vars.append(float(cg[primary_trait].var(ddof=1)))
+          if chk_loc_vars and abs(mean_v) > 1e-6:
+            check_cv_pct = np.sqrt(np.mean(chk_loc_vars)) / abs(mean_v) * 100.0
+          else:
+            check_cv_pct = np.nan
+
           w_stat, p_val = shapiro(vals[:5000])
           es_l = g.groupby(genotype_col)[primary_trait].agg(["mean", "std"])
           vp_l = float(es_l["mean"].var()) if len(es_l) > 1 else 0.0
-          ve_l = float((es_l["std"].fillna(0) ** 2).mean())
+          ve_l = (
+              float(np.mean(chk_loc_vars))
+              if chk_loc_vars
+              else float((es_l["std"].fillna(0) ** 2).mean())
+          )
           r_l = max(1, g[rep_col].nunique())
           vg_l = max(0.0, vp_l - ve_l / r_l)
           h2_l = (
               (vg_l / (vg_l + ve_l / r_l)) if (vg_l + ve_l / r_l) > 0 else 0.0
           )
-          if pd.isna(cv_pct):
+          eval_cv = check_cv_pct if pd.notna(check_cv_pct) else cv_pct
+          if pd.isna(eval_cv):
             quality = "N/A (Z-Score μ≈0)"
-          elif cv_pct < 10:
+          elif eval_cv < 10:
             quality = "Excellent (<10%)"
-          elif cv_pct <= 20:
+          elif eval_cv <= 20:
             quality = "Good (10–20%)"
           else:
             quality = "High Error (>20%)"
@@ -794,6 +889,9 @@ if uploaded_file is not None:
               "Active_Mean": round(mean_v, 3),
               "Raw_CV%": round(raw_cv_pct, 2) if pd.notna(raw_cv_pct) else np.nan,
               "Active_CV%": round(cv_pct, 2) if pd.notna(cv_pct) else np.nan,
+              "Check_CV%": (
+                  round(check_cv_pct, 2) if pd.notna(check_cv_pct) else np.nan
+              ),
               "H2_Loc": round(h2_l, 3),
               "Quality": quality,
               "Shapiro_W": round(w_stat, 4),
@@ -1041,7 +1139,7 @@ if uploaded_file is not None:
       gen_gain = h2_broad * sel_diff
 
       k1, k2, k3, k4 = st.columns(4)
-      k1.metric("Broad-Sense H²", f"{h2_broad:.2f}")
+      k1.metric("Full G×E H²", f"{h2_broad:.3f}")
       k2.metric("Grand Mean", f"{grand_mean:.3f}")
       k3.metric(f"Selection Diff. (Top {sel_frac}%)", f"{sel_diff:.3f}")
       k4.metric("Expected Genetic Gain (ΔG)", f"{gen_gain:.3f}")
@@ -1205,7 +1303,9 @@ if uploaded_file is not None:
               color="WAASBY",
               color_continuous_scale="Turbo",
           )
-          fig_ws.update_traces(marker=dict(size=10, line=dict(width=1, color="white")))
+          fig_ws.update_traces(
+              marker=dict(size=10, line=dict(width=1, color="white"))
+          )
           fig_ws.add_hline(y=grand_m, line_dash="dash", line_color="black")
           apply_pro_style(
               fig_ws,
@@ -1600,7 +1700,9 @@ if uploaded_file is not None:
                 hover_name="Proposed_Cross",
                 color_discrete_sequence=["#2e7d32", "#1565c0"],
             )
-            fig_cp.update_traces(marker=dict(size=12, line=dict(width=1, color="white")))
+            fig_cp.update_traces(
+                marker=dict(size=12, line=dict(width=1, color="white"))
+            )
             apply_pro_style(
                 fig_cp,
                 title=f"Predicted {cp_yield_col} vs. Predicted {cp_dff_col}",
@@ -2077,7 +2179,9 @@ if uploaded_file is not None:
               "Tier 4: Low Mean / Variable": "#c62828",
           },
       )
-      fig_quad.update_traces(marker=dict(size=11, line=dict(width=1, color="white")))
+      fig_quad.update_traces(
+          marker=dict(size=11, line=dict(width=1, color="white"))
+      )
       fig_quad.add_vline(x=med_sd, line_dash="dash", line_color="black")
       fig_quad.add_hline(y=med_mean, line_dash="dash", line_color="black")
       apply_pro_style(
@@ -2136,138 +2240,4 @@ if uploaded_file is not None:
             x="PC1",
             y="PC2",
             color="Cluster",
-            color_discrete_sequence=ENV_PALETTE,
-            hover_name=genotype_col,
-        )
-        fig_pca.update_traces(marker=dict(size=12, line=dict(width=1, color="white")))
-        apply_pro_style(
-            fig_pca, title=f"2D PCA Diversity Clusters (K = {k})", height=500
-        )
-        st.plotly_chart(fig_pca, use_container_width=True)
-
-        dend = feat_df.head(top_n_dend)
-        Z = linkage(dend.values, method="ward")
-        dist_list = sorted(Z[:, 2], reverse=True)
-        ct = (
-            float((dist_list[k - 2] + dist_list[k - 1]) / 2.0)
-            if len(dist_list) >= k and k >= 2
-            else 0.7 * float(max(Z[:, 2]))
-        )
-        fig_d = ff.create_dendrogram(
-            dend.values,
-            labels=dend.index.astype(str).tolist(),
-            linkagefun=lambda x: Z,
-            color_threshold=ct,
-            colorscale=ENV_PALETTE[: max(k + 1, 4)],
-        )
-        apply_pro_style(
-            fig_d,
-            title=f"Hierarchical Dendrogram (Top {top_n_dend} | Colored for K={k} Clusters)",
-            height=520,
-        )
-        st.plotly_chart(fig_d, use_container_width=True)
-
-    # ====================================================
-    # TAB 11: CUSTOM UPLOADED IMAGE GALLERY
-    # ====================================================
-    with tab11:
-      st.subheader("🖼️ Custom Analysis Image Gallery")
-      uploaded_imgs = st.file_uploader(
-          "Upload Your Custom Figures (.png, .jpg, .jpeg):",
-          type=["png", "jpg", "jpeg"],
-          accept_multiple_files=True,
-      )
-      if uploaded_imgs:
-        for img_file in uploaded_imgs:
-          st.image(img_file, caption=img_file.name, use_container_width=True)
-      else:
-        st.info("Upload one or more PNG/JPG images above to display them here.")
-
-    # ====================================================
-    # TAB 12: COMPLETE FINAL EXECUTIVE REPORT & EXPORTS
-    # ====================================================
-    with tab12:
-      st.subheader("📄 Complete Predictive Breeding Executive Report")
-      top_entry_name = entry_stats.sort_values("Mean", ascending=False).iloc[0][
-          genotype_col
-      ]
-      top_entry_val = entry_stats.sort_values("Mean", ascending=False).iloc[0][
-          "Mean"
-      ]
-
-      report_md = f"""# Predictive Breeding & Trial Analysis Report
-**Dataset:** `{uploaded_file.name}` {f"| **Sheet:** `{selected_sheet}`" if selected_sheet else ""}
-**Primary Trait:** `{primary_trait}` | **Locations:** `{len(chosen_locs)}` ({loc_scope}) | **Active Data:** `{norm_summary}`
-**Mode:** `{"Genomic + Phenotypic" if has_genotypic_data else "Phenotypic-Only"}` | **Replications Used (r):** `{n_reps_used}`
-
----
-
-## 1. Genetic Parameters & Heritability (Active Data)
-* **Total Observations:** {len(clean_df)} | **Entries:** {clean_df[genotype_col].nunique()} | **Environments:** {n_envs}
-* **Grand Mean:** {grand_mean:.3f}
-* **Genotypic Variance (σ²G):** {var_g:.4f} | **Phenotypic Variance (σ²P):** {var_p:.4f}
-* **GCV (%):** {gcv_pct:.2f}% | **PCV (%):** {pcv_pct:.2f}%
-* **Broad-Sense Heritability (Entry-Mean H²):** {h2_broad:.3f}
-* **Genetic Advance as % of Mean (GAM%, i=5%):** {gam_pct:.2f}%
-
-## 2. Top Performing Entry & Multi-Check Comparison
-* **Top Overall Entry:** **{top_entry_name}** (Mean: **{top_entry_val:.3f}**)
-* **Selected Checks ({len(selected_checks)}):** {", ".join(selected_checks) if selected_checks else "None selected"}
-* **Best Check Benchmark:** **{best_check_name}** ({best_check_val:.3f})
-"""
-      st.markdown(report_md)
-
-      ex1, ex2 = st.columns(2)
-      with ex1:
-        buf = io.BytesIO()
-        with pd.ExcelWriter(buf, engine="xlsxwriter") as writer:
-          clean_df.to_excel(
-              writer, sheet_name="Active_Transformed_Data", index=False
-          )
-          if "loc_cv_df" in locals():
-            loc_cv_df.to_excel(
-                writer, sheet_name="Normality_CV_H2", index=False
-            )
-          entry_stats.to_excel(
-              writer, sheet_name="BLUP_5Check_Advantage", index=False
-          )
-          if "waasby_df" in locals():
-            waasby_df.to_excel(writer, sheet_name="WAASBY", index=False)
-          if "mgidi_df" in locals():
-            mgidi_df.to_excel(writer, sheet_name="MGIDI", index=False)
-          if "gca_f" in locals():
-            gca_f.drop(columns=["Bar_Label"], errors="ignore").to_excel(
-                writer, sheet_name="Female_GCA_EBV", index=False
-            )
-            gca_m.drop(columns=["Bar_Label"], errors="ignore").to_excel(
-                writer, sheet_name="Male_GCA_EBV", index=False
-            )
-            cross_df.to_excel(writer, sheet_name="SCA_Crosses", index=False)
-          if "plan_df" in locals():
-            plan_df.to_excel(
-                writer, sheet_name="Predictive_Crossing_Plan", index=False
-            )
-          q_df.to_excel(writer, sheet_name="4_Quadrant_Tiers", index=False)
-
-        st.download_button(
-            "📥 Download Master Excel Report (.xlsx)",
-            buf.getvalue(),
-            "Enterprise_Predictive_Breeding_Report.xlsx",
-            mime="application/vnd.ms-excel",
-        )
-      with ex2:
-        st.download_button(
-            "📄 Download Executive Summary Report (.md)",
-            report_md,
-            "Predictive_Breeding_Executive_Report.md",
-            mime="text/markdown",
-        )
-
-  except Exception as err:
-    st.error(f"❌ Error executing analysis: {err}")
-
-else:
-  st.info(
-      "👈 Upload your Excel/CSV file in the sidebar (or download a multi-sheet"
-      " sample template to test all 12 tabs)."
-  )
+            color
